@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1.28.0@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
 # check=error=true
 
-ARG NPM_VERSION=12.2.1
+ARG NPM_VERSION=12.2.2
 
-FROM --platform=$BUILDPLATFORM node:26.12.1-trixie-slim@sha256:36793bcbb160a6a16cede1e62b93f84e26b78a972a8a4c0b879c1c12f22761ec AS dashboard-build
+FROM --platform=$BUILDPLATFORM node:26.13.0-trixie-slim@sha256:5adad64f9a1fca2d51972caa65983634c8a774eb300d72b20f7f2a0f60368072 AS dashboard-build
 ARG NPM_VERSION
 WORKDIR /src/dashboard
 RUN --mount=type=cache,id=aegrail-npm,target=/root/.npm,sharing=locked \
@@ -14,7 +14,7 @@ RUN --mount=type=cache,id=aegrail-npm,target=/root/.npm,sharing=locked \
 COPY --link dashboard/ ./
 RUN npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.3-trixie@sha256:fbb7ae40b62ff8afe31662df570d39b4f5052ac32b90dae8e60d7657a20a74f4 AS hub-build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9 AS hub-build
 ARG TARGETOS
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local
