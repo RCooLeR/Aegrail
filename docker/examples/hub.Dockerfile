@@ -1,9 +1,9 @@
-# syntax=docker/dockerfile:1.28.0@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
+# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # check=error=true
 
 ARG NPM_VERSION=12.2.2
 
-FROM --platform=$BUILDPLATFORM node:26.13.0-trixie-slim@sha256:5adad64f9a1fca2d51972caa65983634c8a774eb300d72b20f7f2a0f60368072 AS dashboard-build
+FROM --platform=$BUILDPLATFORM node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS dashboard-build
 ARG NPM_VERSION
 WORKDIR /src/dashboard
 RUN --mount=type=cache,id=aegrail-npm,target=/root/.npm,sharing=locked \
@@ -14,7 +14,7 @@ RUN --mount=type=cache,id=aegrail-npm,target=/root/.npm,sharing=locked \
 COPY --link dashboard/ ./
 RUN npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9 AS hub-build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:f18c3d73a184fb0582828510722e723b63a93f7188d11dd223d9be6f6880e65d AS hub-build
 ARG TARGETOS
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local
@@ -28,7 +28,7 @@ RUN --mount=type=cache,id=aegrail-go-mod,target=/go/pkg/mod,sharing=locked \
     CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
     go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/aegrail-hub ./cmd/hub
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:18f4cc26c9ffa7f20a359298be7deadac5c607c8e03a02b8119f1a5fc2f82c99
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
 WORKDIR /app
 COPY --link --from=hub-build /out/aegrail-hub /usr/local/bin/aegrail-hub
 COPY --link --from=hub-build /src/hub/migrations /app/migrations
