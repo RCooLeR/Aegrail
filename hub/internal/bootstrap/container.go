@@ -93,6 +93,7 @@ func (c *Container) ConnectDatabase(ctx context.Context) error {
 		notificationTransports = transportSink.NotificationTransports()
 	}
 	findingRepository := postgres.NewHubFindingRepositoryWithNotificationTransports(pool, notificationTransports)
+	jobs, locks, rateLimiter := redisPorts(c.redis)
 	c.Hub = hub.New(hub.Dependencies{
 		Meta:               c.meta,
 		Inventory:          postgres.NewInventoryRepository(pool),
@@ -104,9 +105,9 @@ func (c *Container) ConnectDatabase(ctx context.Context) error {
 		ModelReports:       postgres.NewModelAnalysisReportRepository(pool),
 		Maintenance:        postgres.NewHubMaintenanceRepository(pool),
 		Model:              c.Model,
-		Jobs:               c.redis,
-		Locks:              c.redis,
-		RateLimiter:        c.redis,
+		Jobs:               jobs,
+		Locks:              locks,
+		RateLimiter:        rateLimiter,
 		Users:              postgres.NewHubUserRepository(pool),
 		PushSubscriptions:  pushSubscriptions,
 		Notifications:      notificationSink,
@@ -117,6 +118,16 @@ func (c *Container) ConnectDatabase(ctx context.Context) error {
 		},
 	})
 	return nil
+}
+
+// redisPorts hands the Hub its Redis-backed job queue, lock manager and rate limiter, or untyped
+// nils when Redis is not configured. A nil *redisadapter.Client stored in an interface is not a
+// nil interface, and the Hub takes its in-process paths only when the interfaces are nil.
+func redisPorts(client *redisadapter.Client) (ports.JobQueue, ports.LockManager, ports.RateLimiter) {
+	if client == nil {
+		return nil, nil, nil
+	}
+	return client, client, client
 }
 
 func (c *Container) buildNotificationSink(pushSubscriptions ports.PushSubscriptionRepository) (ports.NotificationSink, error) {
