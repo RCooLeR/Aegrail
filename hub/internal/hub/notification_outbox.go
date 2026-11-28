@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RCooLeR/kit/retry"
 	"github.com/rcooler/aegrail/hub/internal/domain"
 	"github.com/rcooler/aegrail/hub/internal/ports"
 )
@@ -231,22 +232,17 @@ func (h *Hub) notifyHubFindingTransport(ctx context.Context, transport string, n
 	return h.notifications.NotifyHubFinding(ctx, notification)
 }
 
+// notificationOutboxRetryDelay is the wait before retrying a delivery that has
+// failed attempt times: minimum after the first failure, doubled after each
+// further one, never above maximum (a maximum below minimum counts as minimum).
 func notificationOutboxRetryDelay(attempt int, minimum time.Duration, maximum time.Duration) time.Duration {
 	if minimum <= 0 {
 		minimum = defaultNotificationOutboxRetryMin
 	}
-	if maximum < minimum {
-		maximum = minimum
-	}
+	maximum = max(maximum, minimum)
 	delay := minimum
 	for current := 1; current < attempt && delay < maximum; current++ {
-		if delay > maximum/2 {
-			return maximum
-		}
-		delay *= 2
-	}
-	if delay > maximum {
-		return maximum
+		delay = retry.Next(delay, minimum, maximum)
 	}
 	return delay
 }

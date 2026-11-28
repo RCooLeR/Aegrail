@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/RCooLeR/kit/httpserver"
 	httpadapter "github.com/rcooler/aegrail/hub/internal/adapters/http"
 	"github.com/rcooler/aegrail/hub/internal/bootstrap"
 	"github.com/rcooler/aegrail/hub/internal/domain"
@@ -264,53 +265,53 @@ func hubServeCommand(meta domain.AppMeta) *urfavecli.Command {
 // for the background workers, each for at most hubGracefulStopTimeout. A server
 // that fails on its own returns at once, without waiting for the workers.
 func runHubHTTPServer(ctx context.Context, server *nethttp.Server, logger zerolog.Logger, waitForWorkers func()) error {
-	errCh := make(chan error, 1)
-	go func() {
-		logger.Info().Str("addr", server.Addr).Msg("starting aegrail hub api")
-		errCh <- server.ListenAndServe()
-	}()
-
-	select {
-	case err := <-errCh:
-		if err == nethttp.ErrServerClosed {
-			return nil
-		}
-		return err
-	case <-ctx.Done():
-		shutdownCtx, cancel := newHubShutdownContext(ctx)
-		defer cancel()
+	logger.Info().Str("addr", server.Addr).Msg("starting aegrail hub api")
+	stopping := make(chan struct{})
+	cancelStoppingLog := context.AfterFunc(ctx, func() {
 		logger.Info().Msg("stopping aegrail hub api")
-		shutdownErr := server.Shutdown(shutdownCtx)
-		workerWaitCtx, cancelWorkerWait := newHubShutdownContext(ctx)
-		defer cancelWorkerWait()
-		workersDone := make(chan struct{})
-		go func() {
-			waitForWorkers()
-			close(workersDone)
-		}()
-		select {
-		case <-workersDone:
-		case <-workerWaitCtx.Done():
-			logger.Warn().Msg("timed out waiting for background workers")
-		}
-		return shutdownErr
+		close(stopping)
+	})
+	serveErr := httpserver.Run(ctx, server, hubGracefulStopTimeout)
+	if cancelStoppingLog() {
+		// ctx is still live, so the server failed on its own (for example a
+		// busy address) and no worker has been asked to stop.
+		return serveErr
 	}
+	<-stopping
+
+	workerWaitCtx, cancelWorkerWait := newHubShutdownContext(ctx)
+	defer cancelWorkerWait()
+	workersDone := make(chan struct{})
+	go func() {
+		waitForWorkers()
+		close(workersDone)
+	}()
+	select {
+	case <-workersDone:
+	case <-workerWaitCtx.Done():
+		logger.Warn().Msg("timed out waiting for background workers")
+	}
+	return serveErr
 }
 
 func newHubShutdownContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(parent), hubGracefulStopTimeout)
 }
 
+// newHubHTTPServer sets every timeout explicitly: the write timeout leaves room
+// for the 45 second inline correlation of an ingest request, and the kit's
+// defaults are shorter.
 func newHubHTTPServer(addr string, handler nethttp.Handler) *nethttp.Server {
-	return &nethttp.Server{
-		Addr:                addr,
-		Handler:             handler,
-		ReadHeaderTimeout:   5 * time.Second,
-		ReadTimeout:         15 * time.Second,
-		WriteTimeout:        60 * time.Second,
-		IdleTimeout:         60 * time.Second,
-		MaxHeaderValueCount: hubMaxHeaderValueCount,
-	}
+	server := httpserver.New(httpserver.Options{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	})
+	server.MaxHeaderValueCount = hubMaxHeaderValueCount
+	return server
 }
 
 func hubHealthcheckCommand(meta domain.AppMeta) *urfavecli.Command {

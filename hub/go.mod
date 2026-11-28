@@ -3,6 +3,7 @@ module github.com/rcooler/aegrail/hub
 go 1.27.4
 
 require (
+	github.com/RCooLeR/kit v0.0.0-20261127104147-50d06efc8b29
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/jackc/pgx/v5 v5.13.0

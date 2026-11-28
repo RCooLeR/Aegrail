@@ -1,3 +1,5 @@
+github.com/RCooLeR/kit v0.0.0-20261127104147-50d06efc8b29 h1:l4LzxUDD9JZj3X33DJ7lYCd48OBFZNry7B1HZ4KpIU8=
+github.com/RCooLeR/kit v0.0.0-20261127104147-50d06efc8b29/go.mod h1:HWWyPRzCU5ncjyXO2fZM3+BLnj6jD5pL+SNH6mnedXw=
 github.com/SherClockHolmes/webpush-go v1.4.0 h1:ocnzNKWN23T9nvHi6IfyrQjkIc0oJWv1B1pULsf9i3s=
 github.com/SherClockHolmes/webpush-go v1.4.0/go.mod h1:XSq8pKX11vNV8MJEMwjrlTkxhAj1zKfxmyhdV7Pd6UA=
 github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=
