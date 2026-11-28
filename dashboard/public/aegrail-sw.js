@@ -10,11 +10,11 @@ self.addEventListener("push", (event) => {
   const title = payload.title || "Aegrail";
   const options = {
     body: payload.body || "",
-    badge: "/dashboard/favicon-32x32.png",
+    badge: "/dashboard/favicon-48.png",
     data: {
       url: payload.url || "/dashboard/"
     },
-    icon: "/dashboard/icon.png",
+    icon: "/dashboard/icon-192.png",
     requireInteraction: severity === "critical" || severity === "high",
     tag: payload.finding_id || payload.rule_id || "aegrail-finding"
   };
