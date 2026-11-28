@@ -15,6 +15,7 @@ import (
 	"github.com/rcooler/aegrail/hub/internal/domain"
 	hubapp "github.com/rcooler/aegrail/hub/internal/hub"
 	"github.com/rcooler/aegrail/hub/internal/wire"
+	"github.com/rs/zerolog"
 	urfavecli "github.com/urfave/cli/v3"
 )
 
@@ -254,39 +255,45 @@ func hubServeCommand(meta domain.AppMeta) *urfavecli.Command {
 				IngestDebugLog:      ingestDebugLog,
 			})
 			server := newHubHTTPServer(addr, handler)
-
-			errCh := make(chan error, 1)
-			go func() {
-				container.Logger.Info().Str("addr", addr).Msg("starting aegrail hub api")
-				errCh <- server.ListenAndServe()
-			}()
-
-			select {
-			case err := <-errCh:
-				if err == nethttp.ErrServerClosed {
-					return nil
-				}
-				return err
-			case <-ctx.Done():
-				shutdownCtx, cancel := newHubShutdownContext(ctx)
-				defer cancel()
-				container.Logger.Info().Msg("stopping aegrail hub api")
-				shutdownErr := server.Shutdown(shutdownCtx)
-				workerWaitCtx, cancelWorkerWait := newHubShutdownContext(ctx)
-				defer cancelWorkerWait()
-				workersDone := make(chan struct{})
-				go func() {
-					container.Hub.WaitForWorkers()
-					close(workersDone)
-				}()
-				select {
-				case <-workersDone:
-				case <-workerWaitCtx.Done():
-					container.Logger.Warn().Msg("timed out waiting for background workers")
-				}
-				return shutdownErr
-			}
+			return runHubHTTPServer(ctx, server, container.Logger, container.Hub.WaitForWorkers)
 		},
+	}
+}
+
+// runHubHTTPServer serves until ctx ends, then shuts the server down and waits
+// for the background workers, each for at most hubGracefulStopTimeout. A server
+// that fails on its own returns at once, without waiting for the workers.
+func runHubHTTPServer(ctx context.Context, server *nethttp.Server, logger zerolog.Logger, waitForWorkers func()) error {
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info().Str("addr", server.Addr).Msg("starting aegrail hub api")
+		errCh <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		if err == nethttp.ErrServerClosed {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shutdownCtx, cancel := newHubShutdownContext(ctx)
+		defer cancel()
+		logger.Info().Msg("stopping aegrail hub api")
+		shutdownErr := server.Shutdown(shutdownCtx)
+		workerWaitCtx, cancelWorkerWait := newHubShutdownContext(ctx)
+		defer cancelWorkerWait()
+		workersDone := make(chan struct{})
+		go func() {
+			waitForWorkers()
+			close(workersDone)
+		}()
+		select {
+		case <-workersDone:
+		case <-workerWaitCtx.Done():
+			logger.Warn().Msg("timed out waiting for background workers")
+		}
+		return shutdownErr
 	}
 }
 

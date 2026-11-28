@@ -1,0 +1,345 @@
+hub
+hub version
+hub db
+hub db migrate
+hub db status
+hub healthcheck
+  --timeout type=duration default=3s env=AEGRAIL_HEALTHCHECK_TIMEOUT
+hub serve
+  --addr type=string default="127.0.0.1:8787" env=AEGRAIL_HTTP_ADDR
+  --wire-private-key type=string default= env=AEGRAIL_HUB_WIRE_PRIVATE_KEY
+  --wire-timestamp-skew type=duration default=5m0s env=AEGRAIL_HUB_WIRE_TIMESTAMP_SKEW
+  --dashboard-dir type=string default= env=AEGRAIL_DASHBOARD_DIR
+  --model-analysis-auto type=bool default=true env=AEGRAIL_MODEL_ANALYSIS_AUTO
+  --model-analysis-interval type=duration default=1m0s env=AEGRAIL_MODEL_ANALYSIS_INTERVAL
+  --model-analysis-limit type=int default=5 env=AEGRAIL_MODEL_ANALYSIS_LIMIT
+  --correlation-workers type=int default=1 env=AEGRAIL_CORRELATION_WORKERS
+hub ingest
+hub ingest event
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --service type=string default=
+  --host type=string default= required
+  --agent-id type=string default= required
+  --batch-id type=string default= required
+  --source type=string default="cli"
+  --type type=string default= required
+  --target type=string default=
+  --severity type=string default="info"
+  --message type=string default=
+  --event-time type=string default=
+  --region type=string default=
+  --label type=string default=
+  --payload type=string default=
+hub ingest batch
+hub ingest batch list
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --limit type=int default=20
+hub baseline
+hub baseline compare-files
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default= required
+  --since type=string default="24h"
+  --limit type=int default=1000
+hub correlate (aliases: correlation)
+hub correlate events
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --since type=string default="24h"
+  --window type=duration default=30m0s
+  --limit type=int default=1000
+  --save type=bool default=false
+hub correlate browser-scripts
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default= required
+  --baseline type=string default="30d"
+  --since type=string default="24h"
+  --limit type=int default=5000
+  --save type=bool default=false
+hub findings
+hub findings list
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --limit type=int default=20
+hub findings status
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --id type=string default= required
+  --status type=string default= required
+  --reason type=string default=
+  --note type=string default=
+  --actor type=string default=
+hub findings baseline
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --reason type=string default="baseline_accepted"
+  --note type=string default=
+  --actor type=string default=
+hub browser-scripts
+hub browser-scripts allow
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default= required
+  --page type=string default=
+  --kind type=string default= required
+  --value type=string default= required
+  --reason type=string default=
+  --approved-by type=string default=
+hub browser-scripts allow-finding
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default= required
+  --id type=string default= required
+  --page type=string default=
+  --app-wide type=bool default=false
+  --reason type=string default=
+  --approved-by type=string default=
+hub browser-scripts allowlist
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default= required
+  --kind type=string default=
+  --page type=string default=
+  --status type=string default=
+hub browser-scripts status
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default= required
+  --id type=string default= required
+  --status type=string default= required
+  --reason type=string default=
+  --approved-by type=string default=
+hub model-analysis
+hub model-analysis queue
+  --limit type=int default=5
+  --model type=string default=
+  --max-events type=int default=8
+  --max-metadata-depth type=int default=4
+  --max-string-length type=int default=500
+hub rules
+hub rules list
+  --category type=string default=
+  --platform type=string default=
+hub rules evaluate
+  --fail-on-mismatch type=bool default=false
+hub users
+hub users auth-events
+  --email type=string default=
+  --since type=duration default=24h0m0s
+  --limit type=int default=100
+hub notifications
+hub notifications vapid-keys
+hub inventory
+hub inventory bootstrap
+hub inventory bootstrap single-site
+  --kind type=string default= required
+  --org type=string default= required
+  --org-name type=string default=
+  --project type=string default= required
+  --project-name type=string default=
+  --env type=string default="production"
+  --env-name type=string default="Production"
+  --app type=string default="main-web"
+  --app-name type=string default=
+  --service type=string default="frontend"
+  --service-name type=string default="Frontend"
+  --service-role type=string default="web"
+  --host type=string default= required
+  --hostname type=string default=
+  --region type=string default=
+  --label type=string default=
+  --agent-id type=string default= required
+  --fingerprint type=string default= required
+  --agent-version type=string default=
+hub inventory org
+hub inventory org add
+  --slug type=string default=
+  --name type=string default=
+hub inventory org list
+hub inventory project
+hub inventory project add
+  --org type=string default= required
+  --slug type=string default=
+  --name type=string default=
+hub inventory project list
+  --org type=string default= required
+hub inventory environment (aliases: env)
+hub inventory environment add
+  --org type=string default= required
+  --project type=string default= required
+  --slug type=string default=
+  --name type=string default=
+hub inventory environment list
+  --org type=string default= required
+  --project type=string default= required
+hub inventory app
+hub inventory app add
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --slug type=string default=
+  --name type=string default=
+  --kind type=string default=
+hub inventory app list
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+hub inventory service
+hub inventory service add
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default= required
+  --slug type=string default=
+  --name type=string default=
+  --role type=string default=
+hub inventory service list
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default= required
+hub inventory host
+hub inventory host add
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --slug type=string default=
+  --hostname type=string default=
+  --region type=string default=
+  --label type=string default=
+hub inventory host list
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+hub inventory agent
+hub inventory agent register
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --host type=string default= required
+  --agent-id type=string default= required
+  --fingerprint type=string default= required
+  --version type=string default=
+hub inventory agent list
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --host type=string default= required
+hub inventory deploy
+hub inventory deploy add
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --version type=string default= required
+  --commit type=string default=
+  --actor type=string default=
+  --started-at type=string default=
+  --finished-at type=string default=
+hub inventory deploy list
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+hub wire
+hub wire keygen
+hub report
+hub report hub-findings
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --format type=string default="json"
+  --output alias=o type=string default=
+  --limit type=int default=100
+  --compact type=bool default=false
+hub report finding-review
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --format type=string default="markdown"
+  --output alias=o type=string default=
+  --limit type=int default=100
+  --compact type=bool default=false
+hub report evidence-bundle
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --format type=string default="json"
+  --output alias=o type=string default=
+  --limit type=int default=50
+  --max-events type=int default=8
+  --max-metadata-depth type=int default=4
+  --max-string-length type=int default=500
+  --compact type=bool default=false
+hub report model-analysis
+hub report model-analysis list
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --limit type=int default=20
+  --format type=string default="table"
+hub report model-analysis show
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --id type=string default= required
+  --format type=string default="json"
+hub report timeline
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --since type=string default="24h"
+  --format type=string default="csv"
+  --output alias=o type=string default=
+  --limit type=int default=1000
+hub analyze
+hub analyze model
+hub analyze model status
+hub analyze model prompt
+  --model type=string default=
+  --system type=string default=
+  --prompt type=string default=
+  --format type=string default="text"
+hub analyze model embed
+  --model type=string default=
+  --text type=string default=
+  --format type=string default="summary"
+hub analyze model report
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --model type=string default=
+  --format type=string default="json"
+  --output alias=o type=string default=
+  --limit type=int default=20
+  --max-events type=int default=8
+  --max-metadata-depth type=int default=4
+  --max-string-length type=int default=500
+  --save type=bool default=false
+  --compact type=bool default=false
