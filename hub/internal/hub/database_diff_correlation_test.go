@@ -956,6 +956,48 @@ func TestCorrelateEventsSuppressesPrestaShopAccessTokenRotation(t *testing.T) {
 	}
 }
 
+func TestCorrelateEventsDemotesPrestaShopPaymentSandboxCredentialChanges(t *testing.T) {
+	now := time.Date(2026, 11, 5, 14, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		configName string
+		wantRule   string
+		wantLevel  domain.Severity
+	}{
+		{configName: "PAYPAL_EC_SECRET_SANDBOX", wantRule: "prestashop-payment-sandbox-configuration-changed", wantLevel: domain.SeverityLow},
+		{configName: "PAYPAL_EC_CLIENTID_SANDBOX", wantRule: "prestashop-payment-sandbox-configuration-changed", wantLevel: domain.SeverityLow},
+		{configName: "PAYPAL_SANDBOX", wantRule: "prestashop-payment-configuration-changed", wantLevel: domain.SeverityHigh},
+		{configName: "PAYPAL_EC_SECRET_LIVE", wantRule: "prestashop-payment-configuration-changed", wantLevel: domain.SeverityHigh},
+		{configName: "PAYPAL_WEBHOOK_ID", wantRule: "prestashop-payment-configuration-changed", wantLevel: domain.SeverityHigh},
+	} {
+		chains := correlateTimelineEvents([]domain.TimelineEvent{
+			{
+				ID:        domain.ID("evt-" + tc.configName),
+				EventTime: now,
+				EventType: "db.entity.changed",
+				Target:    "prestashop:prestashop_configuration:" + tc.configName,
+				Severity:  domain.SeverityMedium,
+				HostSlug:  "shop-prod",
+				Payload: map[string]any{
+					"profile":     "prestashop",
+					"entity_type": "prestashop_configuration",
+					"entity_key":  "prestashop_configuration:" + tc.configName,
+					"previous": map[string]any{
+						"signature":  "sig-old",
+						"attributes": map[string]any{"category": "payment", "config_name": tc.configName, "sensitive": true},
+					},
+					"current": map[string]any{
+						"signature":  "sig-new",
+						"attributes": map[string]any{"category": "payment", "config_name": tc.configName, "sensitive": true},
+					},
+				},
+			},
+		}, 30*time.Minute)
+		if len(chains) != 1 || chains[0].RuleID != tc.wantRule || chains[0].Severity != tc.wantLevel {
+			t.Fatalf("%s chains = %#v, want one %s %s finding", tc.configName, chains, tc.wantLevel, tc.wantRule)
+		}
+	}
+}
+
 func TestCorrelateEventsBuildsMauticIdentityAndAccessChains(t *testing.T) {
 	now := time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC)
 	chains := correlateTimelineEvents([]domain.TimelineEvent{

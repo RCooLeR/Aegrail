@@ -8,7 +8,7 @@ import (
 func TestHubRulesEvaluateRunsBuiltInFixtures(t *testing.T) {
 	stdout := runCLICapture(t, "hub", "rules", "evaluate", "--fail-on-mismatch")
 
-	if !strings.Contains(stdout, "Rule fixture evaluation: 12 passed, 0 failed") {
+	if !strings.Contains(stdout, "Rule fixture evaluation: 14 passed, 0 failed") {
 		t.Fatalf("stdout = %q, want passing fixture summary", stdout)
 	}
 	if !strings.Contains(stdout, "admin-request-anomalies") ||

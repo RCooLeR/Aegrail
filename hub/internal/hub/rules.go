@@ -180,6 +180,7 @@ func defaultRuleDefinitions() []RuleDefinition {
 		"prestashop-module-entity-changed",
 		"prestashop-database-entity-changed",
 		"prestashop-payment-configuration-changed",
+		"prestashop-payment-sandbox-configuration-changed",
 		"prestashop-suspicious-configuration-changed",
 		"prestashop-mail-configuration-changed",
 		"prestashop-security-configuration-changed",

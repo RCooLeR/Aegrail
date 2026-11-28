@@ -843,6 +843,145 @@ func TestCorrelateEventsTreatsDatabaseDiffsAsSecurityTails(t *testing.T) {
 	t.Fatalf("chains = %#v, want database diff linked as a security tail", chains)
 }
 
+func TestCorrelateEventsDoesNotTreatCronNamedFilesOrWPCronRequestsAsPersistence(t *testing.T) {
+	now := time.Date(2026, 11, 22, 3, 0, 0, 0, time.UTC)
+	pluginFile := func(id string, offset time.Duration, path string) domain.TimelineEvent {
+		return domain.TimelineEvent{
+			ID:        domain.ID(id),
+			EventTime: now.Add(offset),
+			EventType: "file.modified",
+			Target:    path,
+			Severity:  domain.SeverityLow,
+			HostSlug:  "web-01",
+			Payload:   map[string]any{"relative_path": path},
+		}
+	}
+	chains := correlateTimelineEvents([]domain.TimelineEvent{
+		pluginFile("evt-plugin-main", 0, "wp-content/plugins/better-wp-security/core/core.php"),
+		pluginFile("evt-plugin-cron", time.Second, "wp-content/plugins/better-wp-security/core/lib/class-itsec-scheduler-cron.php"),
+		accessEvent("evt-wp-cron", now.Add(2*time.Minute), "GET", "/wp-cron.php?doing_wp_cron=1764300000", 200, "203.0.113.90", nil),
+	}, 30*time.Minute)
+
+	for _, chain := range chains {
+		if chain.RuleID == "file-change-to-persistence" || chain.RuleID == "probable-incident-chain" {
+			t.Fatalf("chains = %#v, cron-named plugin files and wp-cron.php requests are not persistence", chains)
+		}
+	}
+}
+
+func TestIsPersistenceEventRecognizesSchedulerEvidence(t *testing.T) {
+	cronEntity := func(eventType string, suspicious bool) domain.TimelineEvent {
+		return domain.TimelineEvent{
+			EventType: eventType,
+			Target:    "wordpress:wordpress_cron:site:hook",
+			Message:   "Database entity wordpress_cron added for wordpress",
+			Payload: map[string]any{
+				"profile":     "wordpress",
+				"entity_type": "wordpress_cron",
+				"current": map[string]any{
+					"privileged": suspicious,
+					"attributes": map[string]any{"suspicious": suspicious},
+				},
+			},
+		}
+	}
+	fileEvent := func(path string) domain.TimelineEvent {
+		return domain.TimelineEvent{EventType: "file.created", Target: path, Payload: map[string]any{"relative_path": path}}
+	}
+	for _, tc := range []struct {
+		name  string
+		event domain.TimelineEvent
+		want  bool
+	}{
+		{name: "host cron event", event: domain.TimelineEvent{EventType: "cron.job.created"}, want: true},
+		{name: "systemd unit event", event: domain.TimelineEvent{EventType: "systemd.unit.created"}, want: true},
+		{name: "suspicious wordpress cron hook", event: cronEntity("db.entity.added", true), want: true},
+		{name: "plugin wordpress cron hook", event: cronEntity("db.entity.added", false), want: false},
+		{name: "removed suspicious cron hook", event: cronEntity("db.entity.removed", true), want: false},
+		{name: "system cron file", event: fileEvent("etc/cron.d/updater"), want: true},
+		{name: "user crontab spool", event: fileEvent("/var/spool/cron/crontabs/www-data"), want: true},
+		{name: "systemd service file", event: fileEvent("/etc/systemd/system/update.service"), want: true},
+		{name: "plugin cron file", event: fileEvent("wp-content/plugins/wp-optimize/cron.php"), want: false},
+		{name: "wordpress cron digest", event: domain.TimelineEvent{EventType: "db.snapshot.check_changed", Target: "wordpress:wordpress.cron.digest"}, want: false},
+		{name: "wp-cron request", event: accessEvent("evt", time.Time{}, "GET", "/wp-cron.php", 200, "203.0.113.91", nil), want: false},
+	} {
+		if got := isPersistenceEvent(tc.event); got != tc.want {
+			t.Errorf("%s: isPersistenceEvent = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCorrelateEventsDoesNotTreatAccessTokenRotationAsSecurityFollowup(t *testing.T) {
+	now := time.Date(2026, 11, 22, 4, 0, 0, 0, time.UTC)
+	tokenRotation := domain.TimelineEvent{
+		ID:        "evt-paypal-token",
+		EventTime: now.Add(5 * time.Minute),
+		EventType: "db.entity.changed",
+		Target:    "prestashop:prestashop_configuration:PAYPAL_ACCESS_TOKEN",
+		Severity:  domain.SeverityMedium,
+		HostSlug:  "web-01",
+		Message:   "Database entity prestashop_configuration changed for prestashop",
+		Payload: map[string]any{
+			"profile":     "prestashop",
+			"entity_type": "prestashop_configuration",
+			"entity_key":  "prestashop_configuration:PAYPAL_ACCESS_TOKEN",
+			"current": map[string]any{
+				"signature":  "sig-token-new",
+				"attributes": map[string]any{"category": "payment", "config_name": "PAYPAL_ACCESS_TOKEN", "sensitive": true},
+			},
+			"previous": map[string]any{
+				"signature":  "sig-token-old",
+				"attributes": map[string]any{"category": "payment", "config_name": "PAYPAL_ACCESS_TOKEN", "sensitive": true},
+			},
+		},
+	}
+	chains := correlateTimelineEvents([]domain.TimelineEvent{
+		{
+			ID:        "evt-module-file",
+			EventTime: now,
+			EventType: "file.modified",
+			Target:    "modules/paypal/paypal.php",
+			Severity:  domain.SeverityMedium,
+			HostSlug:  "web-01",
+			Payload:   map[string]any{"relative_path": "modules/paypal/paypal.php"},
+		},
+		tokenRotation,
+	}, 30*time.Minute)
+
+	for _, chain := range chains {
+		for _, event := range chain.Events {
+			if event.EventID == tokenRotation.ID {
+				t.Fatalf("chain = %#v, access token rotation should stay out of findings", chain)
+			}
+		}
+	}
+	if isDatabaseSecurityEvent(tokenRotation) || isDatabaseIdentitySecurityEvent(tokenRotation) {
+		t.Fatalf("access token rotation classified as a database security change")
+	}
+}
+
+func TestCorrelateEventsIgnoresAdminPageViewBeforePluginUpdate(t *testing.T) {
+	now := time.Date(2026, 11, 22, 5, 0, 0, 0, time.UTC)
+	pluginUpdate := domain.TimelineEvent{
+		ID:        "evt-plugin-update",
+		EventTime: now.Add(15 * time.Minute),
+		EventType: "file.modified",
+		Target:    "wp-content/plugins/woocommerce/woocommerce.php",
+		Severity:  domain.SeverityMedium,
+		HostSlug:  "web-01",
+		Payload:   map[string]any{"relative_path": "wp-content/plugins/woocommerce/woocommerce.php"},
+	}
+	pageView := accessEvent("evt-login-page", now, "GET", "/wp-login.php", 200, "203.0.113.92", nil)
+	if _, ok := chainsByRule(correlateTimelineEvents([]domain.TimelineEvent{pageView, pluginUpdate}, 30*time.Minute))["web-to-file-change"]; ok {
+		t.Fatalf("a login page view before a plugin update should not raise web-to-file-change")
+	}
+
+	adminPost := accessEvent("evt-admin-post", now, "POST", "/wp-admin/update.php", 200, "203.0.113.92", nil)
+	if _, ok := chainsByRule(correlateTimelineEvents([]domain.TimelineEvent{adminPost, pluginUpdate}, 30*time.Minute))["web-to-file-change"]; !ok {
+		t.Fatalf("an admin POST before a plugin update should still raise web-to-file-change")
+	}
+}
+
 func TestCorrelateEventsBuildsAdminRequestAnomalyChains(t *testing.T) {
 	now := time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC)
 	events := []domain.TimelineEvent{
@@ -913,8 +1052,8 @@ func TestCorrelateEventsBuildsAdminLoginRequestChain(t *testing.T) {
 	if !ok {
 		t.Fatalf("chains = %#v, missing admin login request chain", chains)
 	}
-	if loginChain.Severity != domain.SeverityLow || loginChain.Confidence != domain.ConfidenceMedium {
-		t.Fatalf("login chain = %#v, want low/medium", loginChain)
+	if loginChain.Severity != domain.SeverityInfo || loginChain.Confidence != domain.ConfidenceMedium {
+		t.Fatalf("login chain = %#v, want info/medium", loginChain)
 	}
 	if len(loginChain.Events) != 1 || !strings.Contains(loginChain.Summary, "success likely") {
 		t.Fatalf("login chain = %#v, want one likely-success login event", loginChain)
@@ -1026,7 +1165,7 @@ func TestCorrelateEventsBuildsTrafficAndTorWebRequestChains(t *testing.T) {
 		events = append(events, accessEvent(fmt.Sprintf("evt-admin-post-%02d", index), now.Add(2*time.Minute+time.Duration(index)*10*time.Second), "POST", "/wp-login.php", 200, fmt.Sprintf("203.0.113.%d", 10+index), nil))
 	}
 	events = append(events,
-		accessEvent("evt-tor-admin", now.Add(4*time.Minute), "GET", "/wp-admin/", 403, "203.0.113.200", map[string]any{"remote_is_tor": true}),
+		accessEvent("evt-tor-admin", now.Add(4*time.Minute), "POST", "/wp-admin/post.php", 302, "203.0.113.200", map[string]any{"remote_is_tor": true}),
 		accessEvent("evt-tor-public", now.Add(5*time.Minute), "GET", "/", 200, "203.0.113.201", map[string]any{"remote_network": "tor_exit"}),
 	)
 
@@ -1050,8 +1189,9 @@ func TestCorrelateEventsBuildsTrafficAndTorWebRequestChains(t *testing.T) {
 		t.Fatalf("chains = %#v, want five web request traffic findings", chains)
 	}
 	if byRule["web-error-rate-spike"].Confidence != domain.ConfidenceHigh ||
-		byRule["web-tor-admin-request"].Severity != domain.SeverityMedium {
-		t.Fatalf("chains = %#v, want high-confidence errors and medium tor admin finding", chains)
+		byRule["web-tor-admin-request"].Severity != domain.SeverityMedium ||
+		byRule["web-tor-request-observed"].Severity != domain.SeverityInfo {
+		t.Fatalf("chains = %#v, want high-confidence errors, medium tor admin and info tor public findings", chains)
 	}
 	if len(byRule["web-request-volume-spike"].Events) != 100 {
 		t.Fatalf("volume spike = %#v, want 100 events", byRule["web-request-volume-spike"])

@@ -11,7 +11,11 @@ import (
 )
 
 const (
-	webRequestSpikeWindow              = 10 * time.Minute
+	webRequestSpikeWindow = 10 * time.Minute
+	// A failing endpoint keeps failing for hours. Server-error spikes are
+	// detected per 10-minute window but kept as one finding per path family
+	// and UTC day, so later windows update it instead of opening new ones.
+	webErrorRateDedupeWindow           = 24 * time.Hour
 	webRequestVolumeThreshold          = 100
 	webErrorRateThreshold              = 6
 	webAdminPostVolumeThreshold        = 10
@@ -247,21 +251,43 @@ func isLocalePathFamily(family string) bool {
 
 func webErrorRateSpikeChains(observations []webRequestObservation, covered map[string]struct{}) []CorrelationChain {
 	return webRequestWindowChains(observations, covered, webRequestWindowRule{
-		ruleID:     "web-error-rate-spike",
-		title:      "Web error rate spike",
-		threshold:  webErrorRateThreshold,
-		severity:   domain.SeverityMedium,
-		confidence: domain.ConfidenceHigh,
+		ruleID:       "web-error-rate-spike",
+		title:        "Web error rate spike",
+		threshold:    webErrorRateThreshold,
+		dedupeWindow: webErrorRateDedupeWindow,
+		severity:     domain.SeverityMedium,
+		confidence:   domain.ConfidenceHigh,
 		match: func(observation webRequestObservation) bool {
 			return observation.Status >= 500
 		},
 		groupKey: func(observation webRequestObservation) string {
 			return observation.PathFamily
 		},
+		validate: func(group []webRequestObservation) bool {
+			return !isSingleRemoteServiceUnavailableGroup(group)
+		},
 		summary: func(group []webRequestObservation) string {
 			return fmt.Sprintf("%d server-error response(s) on %s within %s", len(group), group[0].PathFamily, webRequestSpikeWindow)
 		},
 	})
+}
+
+// isSingleRemoteServiceUnavailableGroup reports 503 answers sent to one client
+// only. Rate limiters and security plugins refuse a single client with 503 and
+// a fixed block page; an outage answers many clients.
+func isSingleRemoteServiceUnavailableGroup(group []webRequestObservation) bool {
+	if len(group) == 0 {
+		return false
+	}
+	first := group[0]
+	for _, observation := range group {
+		if observation.Status != 503 ||
+			!observation.RemoteKnown ||
+			observation.RemoteFingerprint != first.RemoteFingerprint {
+			return false
+		}
+	}
+	return true
 }
 
 func webAdminPostVolumeSpikeChains(observations []webRequestObservation, covered map[string]struct{}) []CorrelationChain {
@@ -327,20 +353,25 @@ func isPrestashopHiddenAdminBackOfficePath(path string) bool {
 }
 
 type webRequestWindowRule struct {
-	ruleID     string
-	title      string
-	threshold  int
-	severity   domain.Severity
-	confidence domain.Confidence
-	match      func(webRequestObservation) bool
-	groupKey   func(webRequestObservation) string
-	validate   func([]webRequestObservation) bool
-	summary    func([]webRequestObservation) string
+	ruleID    string
+	title     string
+	threshold int
+	// dedupeWindow, when set, keys the finding by a longer window than the
+	// detection window; spikes inside it share one finding.
+	dedupeWindow time.Duration
+	severity     domain.Severity
+	confidence   domain.Confidence
+	match        func(webRequestObservation) bool
+	groupKey     func(webRequestObservation) string
+	validate     func([]webRequestObservation) bool
+	summary      func([]webRequestObservation) string
 }
 
 func webRequestWindowChains(observations []webRequestObservation, covered map[string]struct{}, rule webRequestWindowRule) []CorrelationChain {
 	var chains []CorrelationChain
 	seenWindow := map[string]struct{}{}
+	chainIndex := map[string]int{}
+	chainGroups := map[string][]webRequestObservation{}
 	for index, observation := range observations {
 		if webRequestObservationCovered(observation, covered) || !rule.match(observation) {
 			continue
@@ -377,16 +408,34 @@ func webRequestWindowChains(observations []webRequestObservation, covered map[st
 		for _, item := range group {
 			covered[item.Key] = struct{}{}
 		}
-		chains = append(chains, buildWebRequestChain(webRequestRule{
+		dedupeStart := windowStart
+		if rule.dedupeWindow > 0 {
+			dedupeStart = observation.Event.EventTime.UTC().Truncate(rule.dedupeWindow)
+		}
+		chain := buildWebRequestChain(webRequestRule{
 			RuleID:      rule.ruleID,
 			Title:       rule.title,
 			Severity:    rule.severity,
 			Confidence:  rule.confidence,
 			Summary:     rule.summary(group),
 			DedupeGroup: rule.groupKey(observation),
-			WindowStart: windowStart,
+			WindowStart: dedupeStart,
 			Events:      group,
-		}))
+		})
+		if existing, ok := chainIndex[chain.ID]; ok {
+			// Another spike window of the same dedupe window: keep its
+			// evidence on the one finding.
+			chainGroups[chain.ID] = append(chainGroups[chain.ID], group...)
+			chains[existing].Events = append(chains[existing].Events, chain.Events...)
+			slices.SortStableFunc(chains[existing].Events, func(a CorrelationEvent, b CorrelationEvent) int {
+				return a.EventTime.Compare(b.EventTime)
+			})
+			chains[existing].Summary = rule.summary(chainGroups[chain.ID])
+			continue
+		}
+		chainIndex[chain.ID] = len(chains)
+		chainGroups[chain.ID] = append([]webRequestObservation(nil), group...)
+		chains = append(chains, chain)
 	}
 	return chains
 }
@@ -400,9 +449,9 @@ func webTorNetworkChains(observations []webRequestObservation, covered map[strin
 		}
 		ruleID := "web-tor-request-observed"
 		title := "Tor network request observed"
-		severity := domain.SeverityLow
+		severity := domain.SeverityInfo
 		confidence := domain.ConfidenceMedium
-		if isAdminRequestPath(observation.Path) {
+		if isAdminRequestPath(observation.Path) && isTorAdminInteraction(observation) {
 			ruleID = "web-tor-admin-request"
 			title = "Tor network request to admin path"
 			severity = domain.SeverityMedium
@@ -426,6 +475,19 @@ func webTorNetworkChains(observations []webRequestObservation, covered map[strin
 		}))
 	}
 	return chains
+}
+
+// isTorAdminInteraction reports a Tor request that did something on an admin
+// path: a write method, or a page the server actually served (2xx). A GET or
+// HEAD that was redirected, denied or not found is a visit, recorded as a
+// plain Tor request.
+func isTorAdminInteraction(observation webRequestObservation) bool {
+	switch observation.Method {
+	case "GET", "HEAD", "OPTIONS":
+		return observation.Status == 0 || (observation.Status >= 200 && observation.Status < 300)
+	default:
+		return true
+	}
 }
 
 func buildWebRequestChain(rule webRequestRule) CorrelationChain {
