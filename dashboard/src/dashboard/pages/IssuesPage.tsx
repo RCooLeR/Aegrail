@@ -1,13 +1,26 @@
-import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Eye, Loader2, XCircle } from "lucide-react";
+import { Button, Progress, Segmented, Select } from "@rcooler/react-ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RuleDefinition } from "../../types";
 import { EmptyState, InlineAlert, Panel, ResponsiveTable, SeverityPill, StatusPill } from "../components/common";
+import { Spinner, UiIcon } from "../components/UiIcon";
 import { issueStatusLabel, nodeLabel } from "../model/viewModels";
 import type { IssueQueuePageSize, IssueRow } from "../types";
 import { formatRelative } from "../utils/time";
 
 const issueQueuePageSizes: IssueQueuePageSize[] = [25, 50, 100, 250, 500, "all"];
 const virtualIssueRowHeight = 96;
+const issueStatusOptions = [
+  { value: "open", label: "New" },
+  { value: "all", label: "All" },
+  { value: "acknowledged", label: "Acknowledged" },
+  { value: "resolved", label: "Fixed" },
+  { value: "false_positive", label: "False positive" }
+] as const;
+type IssueStatusFilter = (typeof issueStatusOptions)[number]["value"];
+
+function isIssueStatusFilter(value: string): value is IssueStatusFilter {
+  return issueStatusOptions.some((option) => option.value === value);
+}
 const virtualIssueOverscan = 8;
 
 export function IssuesPage({
@@ -125,103 +138,88 @@ export function IssuesPage({
   };
 
   return (
-    <section className="issue-queue">
-      <Panel
-        title="Issue queue"
-        icon={AlertTriangle}
-        action={(
-          <div className="issue-queue-controls">
-            <label>
-              <span>Status</span>
-              <select value={status} onChange={(event) => onStatusFilter(event.target.value)}>
-                <option value="open">New only</option>
-                <option value="all">All statuses</option>
-                <option value="acknowledged">Acknowledged</option>
-                <option value="resolved">Fixed</option>
-                <option value="false_positive">False positive</option>
-              </select>
-            </label>
-            <label>
-              <span>Per page</span>
-              <select
-                aria-label="Issues per page"
-                value={pageSize}
-                onChange={(event) => onPageSize(parseIssueQueuePageSize(event.target.value))}
-              >
-                {issueQueuePageSizes.map((value) => (
-                  <option key={value} value={value}>{value === "all" ? "Show all" : value}</option>
-                ))}
-              </select>
-            </label>
-          </div>
-        )}
-      >
-        {error && <InlineAlert message={error} />}
-        {showAll && loading && (
-          <div className="issue-load-progress" aria-live="polite">
-            <Loader2 size={15} className="spin" />
-            <span>{matchedTotalExact
+    <Panel
+      title="Issue queue"
+      action={(
+        <div className="inline-field">
+          <label className="mu sm b" htmlFor="issue-page-size">Per page</label>
+          <Select
+            id="issue-page-size"
+            value={String(pageSize)}
+            onChange={(event) => onPageSize(parseIssueQueuePageSize(event.target.value))}
+          >
+            {issueQueuePageSizes.map((value) => (
+              <option key={value} value={value}>{value === "all" ? "Show all" : value}</option>
+            ))}
+          </Select>
+        </div>
+      )}
+    >
+      <Segmented
+        label="Status"
+        options={issueStatusOptions}
+        value={isIssueStatusFilter(status) ? status : "open"}
+        onChange={onStatusFilter}
+      />
+      {error && <InlineAlert message={error} />}
+      {showAll && loading && (
+        <div className="stack" style={{ gap: 6 }} aria-live="polite">
+          <span className="hd" style={{ gap: 8 }}>
+            <Spinner small />
+            {matchedTotalExact
               ? `Loading all issues: ${loadedCount} of ${matchedTotal}`
-              : `Loading all issues: ${loadedCount} loaded`}</span>
-            {matchedTotalExact && matchedTotal > 0 && (
-              <progress max={matchedTotal} value={Math.min(loadedCount, matchedTotal)} />
-            )}
-            <small>Changing the filter or page size cancels this load.</small>
+              : `Loading all issues: ${loadedCount} loaded`}
+          </span>
+          {matchedTotalExact && matchedTotal > 0 && (
+            <Progress label="Issues loaded" value={Math.min(loadedCount, matchedTotal)} max={matchedTotal} valueText={`${loadedCount} of ${matchedTotal}`} />
+          )}
+          <small className="note">Changing the filter or page size cancels this load.</small>
+        </div>
+      )}
+      <div className="selbar" role="group" aria-label="Selected issues">
+        <span className="b">{selectedRows.length} selected</span>
+        <Button disabled={actionLoading || selectedRows.length === 0} onClick={() => void handleBulkStatus("acknowledged")}>
+          {actionLoading ? <Spinner /> : <UiIcon name="check" />}
+          Acknowledge
+        </Button>
+        <Button disabled={actionLoading || selectedRows.length === 0} onClick={() => void handleBulkStatus("resolved")}>
+          <UiIcon name="wrench" />
+          Fixed
+        </Button>
+        <Button disabled={actionLoading || selectedRows.length === 0} onClick={() => void handleBulkStatus("false_positive")}>
+          <UiIcon name="close" />
+          False positive
+        </Button>
+        {selectedRows.length > 0 && (
+          <Button variant="ghost" disabled={actionLoading} onClick={() => setSelectedKeys(new Set())}>
+            Clear
+          </Button>
+        )}
+        {showAll && <small className="note">Select all is off in Show all mode; single rows can still be selected.</small>}
+      </div>
+      {showAll
+        ? <VirtualizedIssueQueueTable {...tableProps} resetKey={queueKey} />
+        : <StandardIssueQueueTable {...tableProps} />}
+      <div className="hd" aria-label="Issue pagination">
+        <span className="mu sm">{issueRangeLabel(showAll, loading, loadedCount, firstMatch, lastMatch, matchedTotal, matchedTotalExact)}</span>
+        {showAll ? (
+          <span className="mu sm sp">{loading ? "Loading all matches" : "All matches"}</span>
+        ) : (
+          <div className="hd sp" style={{ gap: 8 }}>
+            <Button disabled={page === 0 || loading} onClick={onPrevious}>
+              <UiIcon name="chevron-left" />
+              Previous
+            </Button>
+            <span className="mu sm num">{matchedTotalExact && matchedTotal === 0 ? "No pages" : `Page ${page + 1} of ${pageCount}`}</span>
+            <Button disabled={loading || !matchedTotalExact || page >= pageCount - 1} onClick={() => void onNext()}>
+              {loading && <Spinner />}
+              Next
+              <UiIcon name="chevron-right" />
+            </Button>
           </div>
         )}
-        <div className="bulk-action-bar">
-          <span>{selectedRows.length} selected</span>
-          <button className="ghost-button compact" type="button" disabled={actionLoading || selectedRows.length === 0} onClick={() => void handleBulkStatus("acknowledged")}>
-            {actionLoading ? <Loader2 size={14} className="spin" /> : <Eye size={14} />}
-            Acknowledge
-          </button>
-          <button className="ghost-button compact" type="button" disabled={actionLoading || selectedRows.length === 0} onClick={() => void handleBulkStatus("resolved")}>
-            <CheckCircle2 size={14} />
-            Fixed
-          </button>
-          <button className="ghost-button compact" type="button" disabled={actionLoading || selectedRows.length === 0} onClick={() => void handleBulkStatus("false_positive")}>
-            <XCircle size={14} />
-            False positive
-          </button>
-          {selectedRows.length > 0 && (
-            <button className="link-button" type="button" disabled={actionLoading} onClick={() => setSelectedKeys(new Set())}>
-              Clear
-            </button>
-          )}
-          {showAll && <small className="bulk-selection-note">Select-all is disabled in Show all mode; individual selection remains available.</small>}
-        </div>
-        {showAll
-          ? <VirtualizedIssueQueueTable {...tableProps} resetKey={queueKey} />
-          : <StandardIssueQueueTable {...tableProps} />}
-        <div className="issue-pagination" aria-label="Issue pagination">
-          <span>{issueRangeLabel(showAll, loading, loadedCount, firstMatch, lastMatch, matchedTotal, matchedTotalExact)}</span>
-          {showAll ? (
-            <div><span>{loading ? "Loading all matches" : "All matches"}</span></div>
-          ) : (
-            <div>
-              <button
-                className="ghost-button compact"
-                type="button"
-                disabled={page === 0 || loading}
-                onClick={onPrevious}
-              >
-                <ChevronLeft size={14} /> Previous
-              </button>
-              <span>{matchedTotalExact && matchedTotal === 0 ? "No pages" : `Page ${page + 1} of ${pageCount}`}</span>
-              <button
-                className="ghost-button compact"
-                type="button"
-                disabled={loading || !matchedTotalExact || page >= pageCount - 1}
-                onClick={() => void onNext()}
-              >
-                {loading ? <Loader2 size={14} className="spin" /> : null}
-                Next <ChevronRight size={14} />
-              </button>
-            </div>
-          )}
-        </div>
-      </Panel>
-    </section>
+      </div>
+    </Panel>
   );
 }
 
@@ -242,7 +240,7 @@ type IssueQueueTableProps = {
 
 function StandardIssueQueueTable(props: IssueQueueTableProps) {
   return (
-    <ResponsiveTable>
+    <ResponsiveTable caption="Issues">
       <IssueTableHead {...props} />
       <tbody>
         {props.issueRows.map((row) => <IssueTableRow key={issueRowKey(row)} {...props} row={row} />)}
@@ -275,13 +273,13 @@ function VirtualizedIssueQueueTable(props: IssueQueueTableProps & { resetKey: st
     <div
       aria-busy={props.loading}
       aria-label="All matching issues"
-      className="table-wrap issue-virtual-scroll"
+      className="issue-virtual-scroll"
       onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
       ref={scrollRef}
       role="region"
       tabIndex={0}
     >
-      <table>
+      <table className="tbl">
         <IssueTableHead {...props} />
         <tbody>
           {topSpace > 0 && <VirtualSpacer height={topSpace} />}
@@ -298,33 +296,29 @@ function IssueTableHead({ allVisibleSelected, issueRows, onToggleVisible, select
   return (
     <thead>
       <tr>
-        <th className="select-cell">
+        <th className="ck-cell">
           <input
-            aria-label={selectAllEnabled ? "Select all visible issues" : "Select all is disabled in Show all mode"}
+            aria-label={selectAllEnabled ? "Select all visible issues" : "Select all is off in Show all mode"}
             checked={selectAllEnabled && allVisibleSelected}
             disabled={!selectAllEnabled || issueRows.length === 0}
             onChange={(event) => onToggleVisible(event.target.checked)}
-            title={selectAllEnabled ? undefined : "Select-all is disabled in Show all mode"}
             type="checkbox"
           />
         </th>
         <th>Severity</th>
         <th>Issue</th>
-        <th>Company</th>
-        <th>Site</th>
+        <th>Company / Site</th>
         <th>Node</th>
         <th>Service</th>
         <th>Status</th>
-        <th>Last seen</th>
+        <th className="ar">Last seen</th>
       </tr>
     </thead>
   );
 }
 
 function IssueTableRow({
-  actionLoading,
   onIssue,
-  onStatus,
   onToggleRow,
   row,
   ruleByID,
@@ -332,45 +326,42 @@ function IssueTableRow({
   selectedKeys,
   virtual = false
 }: IssueQueueTableProps & { row: IssueRow; virtual?: boolean }) {
+  const checked = selectedKeys.has(issueRowKey(row));
+  const classes = ["go", checked || selectedIssue?.finding.id === row.finding.id ? "sel" : "", virtual ? "issue-virtual-row" : ""].filter(Boolean).join(" ");
   return (
-    <tr
-      className={`${selectedIssue?.finding.id === row.finding.id ? "selected" : ""}${virtual ? " issue-virtual-row" : ""}`.trim()}
-      onClick={() => onIssue(row)}
-    >
-      <td className="select-cell" onClick={(event) => event.stopPropagation()}>
+    <tr className={classes} onClick={() => onIssue(row)}>
+      <td className="ck-cell" onClick={(event) => event.stopPropagation()}>
         <input
           aria-label={`Select ${row.finding.title}`}
-          checked={selectedKeys.has(issueRowKey(row))}
+          checked={checked}
           onChange={(event) => onToggleRow(row, event.target.checked)}
           type="checkbox"
         />
       </td>
       <td><SeverityPill value={row.finding.severity} /></td>
-      <td><strong>{row.finding.title}</strong><small>{ruleByID.get(row.finding.rule_id)?.category ?? row.finding.rule_id}</small></td>
-      <td>{row.instance.companyName}</td>
-      <td>{row.instance.projectName}</td>
+      <td style={{ minWidth: 260 }}>
+        <button className="link-cell clamp" type="button" onClick={(event) => { event.stopPropagation(); onIssue(row); }}>
+          {row.finding.title}
+        </button>
+        <small className="clamp">{ruleByID.get(row.finding.rule_id)?.category ?? row.finding.rule_id}</small>
+      </td>
+      <td style={{ minWidth: 160 }}>{row.instance.companyName}<small>{row.instance.projectName}</small></td>
       <td>{nodeLabel(row.instance)}</td>
       <td>{row.service}</td>
-      <td>
-        <StatusPill value={issueStatusLabel(row.finding.status, row.finding.status_reason)} />
-        <div className="inline-row-actions">
-          <button type="button" disabled={actionLoading} onClick={(event) => { event.stopPropagation(); onStatus(row, "acknowledged"); }}>Acknowledge</button>
-          <button type="button" disabled={actionLoading} onClick={(event) => { event.stopPropagation(); onStatus(row, "resolved"); }}>Fixed</button>
-        </div>
-      </td>
-      <td>{formatRelative(row.finding.last_event_at)}</td>
+      <td><StatusPill value={issueStatusLabel(row.finding.status, row.finding.status_reason)} /></td>
+      <td className="ar mu">{formatRelative(row.finding.last_event_at)}</td>
     </tr>
   );
 }
 
 function IssueTableEmpty({ loading }: { loading: boolean }) {
   return (
-    <tr><td colSpan={9}><EmptyState title={loading ? "Loading matching issues…" : "No issues match"} /></td></tr>
+    <tr><td colSpan={8}><EmptyState title={loading ? "Loading matching issues…" : "No issues match"} /></td></tr>
   );
 }
 
 function VirtualSpacer({ height }: { height: number }) {
-  return <tr aria-hidden="true" className="issue-virtual-spacer"><td colSpan={9} style={{ height }} /></tr>;
+  return <tr aria-hidden="true" className="issue-virtual-spacer"><td colSpan={8} style={{ height }} /></tr>;
 }
 
 function issueRangeLabel(

@@ -58,6 +58,8 @@ export default function App() {
       filters={dashboard.filters}
       lastLoadedAt={dashboard.lastLoadedAt}
       loading={dashboard.loading}
+      newScriptCount={dashboard.browserScriptRows.filter((row) => !row.allowlisted).length}
+      offlineNodeCount={dashboard.dashboardStats.offlineNodes}
       onAcceptBaseline={dashboard.acceptCurrentBaseline}
       onFilterChange={dashboard.updateFilters}
       onFilterReset={() => dashboard.setFilters(initialFilters)}

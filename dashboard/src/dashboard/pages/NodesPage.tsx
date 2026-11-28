@@ -1,5 +1,5 @@
-import { CheckCircle2, Eye, MonitorCog, Server, XCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Button, Card } from "@rcooler/react-ui";
+import { type ReactNode, useEffect, useState } from "react";
 import type { InstanceModel } from "../../estate";
 import type { CoverageRecord } from "../../types";
 import { findingCountLabel, nodeLabel } from "../model/viewModels";
@@ -7,6 +7,7 @@ import type { IssueRow } from "../types";
 import { formatRelative } from "../utils/time";
 import { EmptyState, MiniBlock, Panel, ResponsiveTable, SeverityPill, StatusPill } from "../components/common";
 import { CollectorBadges, ServiceGrid } from "../components/summary";
+import { UiIcon } from "../components/UiIcon";
 
 export function NodesPage({
   actionLoading,
@@ -31,33 +32,38 @@ export function NodesPage({
   }, [selected, selectedNodeKey]);
 
   return (
-    <div className="page-stack">
-      <Panel title="Nodes" icon={MonitorCog}>
-        <ResponsiveTable>
+    <>
+      <Panel title="Nodes" action={<span className="mu sm">{instances.length} shown · select a row for its detail</span>}>
+        <ResponsiveTable caption="Nodes">
           <thead>
             <tr>
               <th>Node</th>
-              <th>Site</th>
+              <th>Company / Site</th>
               <th>Status</th>
               <th>Services</th>
-              <th>Agent</th>
+              <th>Agents</th>
               <th>Open findings</th>
-              <th>Last scan</th>
+              <th className="ar">Last scan</th>
             </tr>
           </thead>
           <tbody>
             {instances.map((instance) => (
-              <tr className={selected?.key === instance.key ? "selected" : ""} key={instance.key} onClick={() => setSelectedNodeKey(instance.key)}>
-                <td><strong>{nodeLabel(instance)}</strong><small>{instance.appName}</small></td>
-                <td>{instance.companyName} / {instance.projectName}</td>
+              <tr className={`go${selected?.key === instance.key ? " sel" : ""}`} key={instance.key} onClick={() => setSelectedNodeKey(instance.key)}>
+                <td>
+                  <button className="link-cell" type="button" aria-pressed={selected?.key === instance.key} onClick={(event) => { event.stopPropagation(); setSelectedNodeKey(instance.key); }}>
+                    {nodeLabel(instance)}
+                    <small>{instance.appName}</small>
+                  </button>
+                </td>
+                <td>{instance.companyName}<small>{instance.projectName}</small></td>
                 <td><StatusPill value={instance.status} /><small>{instance.statusReason}</small></td>
                 <td><CollectorBadges collectors={instance.collectors} /></td>
-                <td>{instance.activeAgentCount}/{instance.agentCount} online</td>
+                <td className="num">{instance.activeAgentCount}/{instance.agentCount} online</td>
                 <td>
                   <strong>{findingCountLabel(instance.openFindings, instance.findingCountsExact)}</strong>
-                  <small>Occurrences: {openFindingBreakdown(instance)}</small>
+                  <small>{openFindingBreakdown(instance)}</small>
                 </td>
-                <td>{formatRelative(instance.lastSignalAt)}</td>
+                <td className="ar mu">{formatRelative(instance.lastSignalAt)}</td>
               </tr>
             ))}
             {instances.length === 0 && (
@@ -67,32 +73,39 @@ export function NodesPage({
         </ResponsiveTable>
       </Panel>
       {selected && (
-        <Panel title={`${nodeLabel(selected)} overview`} icon={Server}>
-          <div className="node-overview-grid">
-            <MiniBlock label="Company" value={selected.companyName} />
-            <MiniBlock label="Site" value={selected.projectName} />
-            <MiniBlock label="Status" value={selected.status} />
-            <MiniBlock label="Last scan" value={formatRelative(selected.lastSignalAt)} />
-            <MiniBlock label={'Status reason'} value={selected.statusReason} />
-            <MiniBlock
-              label={'Open findings'}
-              value={`${findingCountLabel(selected.openFindings, selected.findingCountsExact)} (${openFindingBreakdown(selected)})`}
+        <>
+          <Card title={`${nodeLabel(selected)} · ${selected.projectName}`} actions={<StatusPill value={selected.status} />}>
+            <div className="panel-body">
+              <div className="facts">
+                <MiniBlock label="Company" value={selected.companyName} />
+                <MiniBlock label="Site" value={selected.projectName} />
+                <MiniBlock label="App" value={selected.appName} />
+                <MiniBlock label="Last scan" value={formatRelative(selected.lastSignalAt)} />
+                <MiniBlock label="Status reason" value={selected.statusReason} />
+                <MiniBlock
+                  label="Open findings"
+                  value={`${findingCountLabel(selected.openFindings, selected.findingCountsExact)} (${openFindingBreakdown(selected)})`}
+                />
+              </div>
+            </div>
+          </Card>
+          <Panel title="Services">
+            <ServiceGrid instance={selected} issueRows={issueRows.filter((row) => row.instance.key === selected.key)} />
+          </Panel>
+          <Panel title="Agent config">
+            <AgentConfigSummary coverage={selected.latestCoverage} />
+          </Panel>
+          <Panel title="Open issues">
+            <NodeIssueList
+              actionLoading={actionLoading}
+              rows={issueRows.filter((row) => row.instance.key === selected.key && row.finding.status === "open").slice(0, 6)}
+              onIssue={onIssue}
+              onStatus={onStatus}
             />
-          </div>
-          <h3>Services</h3>
-          <ServiceGrid instance={selected} issueRows={issueRows.filter((row) => row.instance.key === selected.key)} />
-          <h3>Agent config</h3>
-          <AgentConfigSummary coverage={selected.latestCoverage} />
-          <h3>Open issues</h3>
-          <NodeIssueList
-            actionLoading={actionLoading}
-            rows={issueRows.filter((row) => row.instance.key === selected.key && row.finding.status === "open").slice(0, 6)}
-            onIssue={onIssue}
-            onStatus={onStatus}
-          />
-        </Panel>
+          </Panel>
+        </>
       )}
-    </div>
+    </>
   );
 }
 
@@ -137,43 +150,42 @@ function AgentConfigSummary({ coverage }: { coverage?: CoverageRecord }) {
   const databaseProfiles = stringList(databases.profiles);
   const logKinds = stringList(logs.kinds);
   const highRiskIgnores = ignoredPaths.filter((item) => item.risk === "high").length;
+  const block = (title: string, value: string, detail: ReactNode) => (
+    <div className="stack" style={{ gap: 2 }}>
+      <div className="kvr" style={{ borderTop: 0 }}><span className="b grow">{title}</span><span className="v">{value}</span></div>
+      <div className="mu sm">{detail}</div>
+    </div>
+  );
 
   return (
-    <div className="agent-config-grid">
-      <div className="agent-config-card">
-        <strong>Files</strong>
-        <span>{enabledLabel(files.enabled)} / {profiles.join(", ") || "no profile"}</span>
-        <small>{numberValue(files.extra_paths)} extra path(s), {numberValue(files.exclude_patterns)} ignore rule(s)</small>
-        {highRiskIgnores > 0 && <em>{highRiskIgnores} high-risk ignore{highRiskIgnores === 1 ? "" : "s"}</em>}
+    <div className="stack">
+      <div className="g2">
+        {block("Files", `${enabledLabel(files.enabled)} · ${profiles.join(", ") || "no profile"}`, (
+          <>
+            {numberValue(files.extra_paths)} extra path(s), {numberValue(files.exclude_patterns)} ignore rule(s)
+            {highRiskIgnores > 0 && <span className="risk-high"> · {highRiskIgnores} high-risk ignore{highRiskIgnores === 1 ? "" : "s"}</span>}
+          </>
+        ))}
+        {block(
+          "Database",
+          `${enabledLabel(databases.enabled)} · ${databaseNames.join(", ") || "no database"}`,
+          `${databaseProfiles.join(", ") || "no profile"}; DSN env ${databases.all_dsn_env_configured === false ? "missing" : "configured"}; ${databases.all_persistent === false ? "one-shot" : "persistent"} connections`
+        )}
+        {block("Logs", `${enabledLabel(logs.enabled)} · ${numberValue(logs.count)} file(s)`, logKinds.join(", ") || "no log kinds")}
+        {block("Browser", `${enabledLabel(browser.enabled)} · ${numberValue(browser.urls)} URL(s)`, `${browser.rendered ? "rendered" : "basic"} crawl, max ${numberValue(browser.max_pages)} page(s)`)}
       </div>
-      <div className="agent-config-card">
-        <strong>Database</strong>
-        <span>{enabledLabel(databases.enabled)} / {databaseNames.join(", ") || "no database"}</span>
-        <small>{databaseProfiles.join(", ") || "no profile"}; DSN env {databases.all_dsn_env_configured === false ? "missing" : "configured"}; {databases.all_persistent === false ? "one-shot" : "persistent"} connections</small>
-      </div>
-      <div className="agent-config-card">
-        <strong>Logs</strong>
-        <span>{enabledLabel(logs.enabled)} / {numberValue(logs.count)} file(s)</span>
-        <small>{logKinds.join(", ") || "no log kinds"}</small>
-      </div>
-      <div className="agent-config-card">
-        <strong>Browser</strong>
-        <span>{enabledLabel(browser.enabled)} / {numberValue(browser.urls)} URL(s)</span>
-        <small>{browser.rendered ? "rendered" : "basic"} crawl, max {numberValue(browser.max_pages)} page(s)</small>
-      </div>
-      <div className="agent-config-card wide">
-        <strong>Ignored by agent</strong>
+      <div>
+        <div className="b">Ignored by agent</div>
         {ignoredPaths.length > 0 ? (
-          <ul className="agent-ignore-list">
-            {ignoredPaths.map((item) => (
-              <li className={item.risk} key={`${item.scope}:${item.path}`}>
-                <span>{item.path}</span>
-                <small>{ignoreScopeLabel(item.scope)} / {item.risk || "medium"} risk</small>
-              </li>
-            ))}
-          </ul>
+          ignoredPaths.map((item, index) => (
+            <div className={`row${index === 0 ? " f" : ""}`} key={`${item.scope}:${item.path}`}>
+              <span className="mono grow" style={{ overflowWrap: "anywhere" }}>{item.path}</span>
+              <span className="mu sm">{ignoreScopeLabel(item.scope)}</span>
+              <StatusPill value={`${item.risk || "medium"} risk`} tone={item.risk === "high" ? "critical" : item.risk === "low" ? "neutral" : "warning"} />
+            </div>
+          ))
         ) : (
-          <small>No file ignore paths reported by this agent.</small>
+          <div className="mu sm">No file ignore paths reported by this agent.</div>
         )}
       </div>
     </div>
@@ -254,31 +266,18 @@ function NodeIssueList({
   }
 
   return (
-    <div className="node-issue-list">
-      {rows.map((row) => (
-        <div className="node-issue-row" key={`${row.instance.key}:${row.finding.id}`}>
+    <div>
+      {rows.map((row, index) => (
+        <div className={`row wrap${index === 0 ? " f" : ""}`} key={`${row.instance.key}:${row.finding.id}`}>
           <SeverityPill value={row.finding.severity} />
-          <span>
-            <strong>{row.finding.title}</strong>
-            <small>{row.service} / {formatRelative(row.finding.last_event_at)}</small>
-          </span>
-          <div className="node-issue-actions">
-            <button className="ghost-button compact" type="button" onClick={() => onIssue(row)}>
-              <Eye size={14} />
-              Details
-            </button>
-            <button className="ghost-button compact" type="button" disabled={actionLoading} onClick={() => onStatus(row, "acknowledged")}>
-              <Eye size={14} />
-              Acknowledge
-            </button>
-            <button className="ghost-button compact" type="button" disabled={actionLoading} onClick={() => onStatus(row, "resolved")}>
-              <CheckCircle2 size={14} />
-              Fixed
-            </button>
-            <button className="ghost-button compact" type="button" disabled={actionLoading} onClick={() => onStatus(row, "false_positive")}>
-              <XCircle size={14} />
-              False positive
-            </button>
+          <div className="grow" style={{ minWidth: 200 }}>
+            <button className="link-cell" type="button" onClick={() => onIssue(row)}>{row.finding.title}</button>
+            <div className="mu sm">{row.service} · {formatRelative(row.finding.last_event_at)}</div>
+          </div>
+          <div className="cell-actions">
+            <Button disabled={actionLoading} onClick={() => onStatus(row, "acknowledged")}><UiIcon name="check" />Acknowledge</Button>
+            <Button disabled={actionLoading} onClick={() => onStatus(row, "resolved")}><UiIcon name="wrench" />Fixed</Button>
+            <Button disabled={actionLoading} onClick={() => onStatus(row, "false_positive")}><UiIcon name="close" />False positive</Button>
           </div>
         </div>
       ))}

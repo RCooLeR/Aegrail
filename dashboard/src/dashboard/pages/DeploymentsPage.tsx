@@ -1,8 +1,9 @@
-import { GitBranch, Loader2, Rocket, ShieldCheck } from "lucide-react";
+import { Button, Field, Select } from "@rcooler/react-ui";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { InstanceModel } from "../../estate";
 import type { DeploymentRow } from "../types";
-import { EmptyState, InlineAlert, Panel, ResponsiveTable, StatusPill, TextInput } from "../components/common";
+import { EmptyState, InlineAlert, LoadingBlock, Notice, Panel, ResponsiveTable, StatusPill, TextInput } from "../components/common";
+import { Spinner, UiIcon } from "../components/UiIcon";
 import { formatDate, formatRelative } from "../utils/time";
 
 export function DeploymentsPage({
@@ -61,82 +62,79 @@ export function DeploymentsPage({
   }
 
   return (
-    <div className="page-stack">
+    <>
       {error && <InlineAlert message={error} />}
-      {formError && <InlineAlert message={formError} />}
-
-      <Panel title="Record deployment" icon={Rocket}>
-        <div className="deployment-context-note">
-          <ShieldCheck size={18} />
-          <div>
-            <strong>Deployment markers add investigation context only.</strong>
-            <span>They do not hide, downgrade, or automatically acknowledge findings.</span>
-          </div>
-        </div>
-        <form className="form-stack" onSubmit={submit}>
-          <label>
-            Application
-            <select value={targetKey} onChange={(event) => setTargetKey(event.target.value)}>
-              {targets.map((instance) => (
-                <option key={scopeKey(instance)} value={scopeKey(instance)}>
-                  {instance.companyName} / {instance.projectName} / {instance.environmentName} / {instance.appName}
-                </option>
+      <div className="split">
+        <Panel title="Deployment history">
+          <ResponsiveTable caption="Deployment history">
+            <thead>
+              <tr>
+                <th>Release</th>
+                <th>Application</th>
+                <th>Recorded by</th>
+                <th>Recorded</th>
+                <th>Context</th>
+              </tr>
+            </thead>
+            <tbody>
+              {deploymentRows.map((row) => (
+                <tr key={row.deployment.id}>
+                  <td>
+                    <strong>{row.deployment.version}</strong>
+                    <small className="code-inline">{row.deployment.commit_sha || "No commit SHA"}</small>
+                  </td>
+                  <td>
+                    {row.instance.companyName} · {row.instance.projectName}
+                    <small>{row.instance.environmentName} · {row.instance.appName}</small>
+                  </td>
+                  <td>{row.deployment.actor || "Hub"}</td>
+                  <td className="num">{formatDate(row.deployment.started_at)}<small>{formatRelative(row.deployment.started_at)}</small></td>
+                  <td>
+                    <StatusPill value={deploymentContextState(row)} tone={deploymentContextState(row) === "current" ? "accent" : "neutral"} />
+                    <small>{row.deployment.finished_at ? `Finished ${formatRelative(row.deployment.finished_at)}` : "Short release window"}</small>
+                  </td>
+                </tr>
               ))}
-            </select>
-          </label>
-          <div className="deployment-form-grid">
+              {!loading && deploymentRows.length === 0 && (
+                <tr><td colSpan={5}><EmptyState title="No deployment markers yet" /></td></tr>
+              )}
+              {loading && deploymentRows.length === 0 && (
+                <tr><td colSpan={5}><LoadingBlock title="Loading deployment history" /></td></tr>
+              )}
+            </tbody>
+          </ResponsiveTable>
+        </Panel>
+
+        <Panel title="Record deployment">
+          <Notice tone="warn">
+            <div className="b">Deployment markers add investigation context only.</div>
+            <div className="sm">They do not hide, downgrade or automatically acknowledge findings.</div>
+          </Notice>
+          <form className="form" onSubmit={submit}>
+            <Field label="Application">
+              {(control) => (
+                <Select {...control} value={targetKey} onChange={(event) => setTargetKey(event.target.value)}>
+                  {targets.map((instance) => (
+                    <option key={scopeKey(instance)} value={scopeKey(instance)}>
+                      {instance.companyName} · {instance.projectName} · {instance.environmentName} · {instance.appName}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
             <TextInput label="Release label" value={version} onChange={setVersion} placeholder="2026.08.04-1" />
             <TextInput label="Commit SHA (optional)" value={commitSha} onChange={setCommitSha} placeholder="abc1234" />
-          </div>
-          <div className="button-row">
-            <button className="primary-button" disabled={loading || submitting || !selectedTarget} type="submit">
-              {submitting ? <Loader2 size={15} className="spin" /> : <Rocket size={15} />}
-              Record deployment now
-            </button>
-          </div>
-        </form>
-      </Panel>
-
-      <Panel title="Deployment history" icon={GitBranch}>
-        <ResponsiveTable>
-          <thead>
-            <tr>
-              <th>Release</th>
-              <th>Application</th>
-              <th>Recorded by</th>
-              <th>Recorded</th>
-              <th>Context</th>
-            </tr>
-          </thead>
-          <tbody>
-            {deploymentRows.map((row) => (
-              <tr key={row.deployment.id}>
-                <td>
-                  <strong>{row.deployment.version}</strong>
-                  <small>{row.deployment.commit_sha || "No commit SHA"}</small>
-                </td>
-                <td>
-                  {row.instance.companyName} / {row.instance.projectName}
-                  <small>{row.instance.environmentName} / {row.instance.appName}</small>
-                </td>
-                <td>{row.deployment.actor || "Hub"}</td>
-                <td>{formatDate(row.deployment.started_at)}<small>{formatRelative(row.deployment.started_at)}</small></td>
-                <td>
-                  <StatusPill value={deploymentContextState(row)} />
-                  <small>{row.deployment.finished_at ? `Finished ${formatRelative(row.deployment.finished_at)}` : "Short release window"}</small>
-                </td>
-              </tr>
-            ))}
-            {!loading && deploymentRows.length === 0 && (
-              <tr><td colSpan={5}><EmptyState title="No deployment markers yet" /></td></tr>
-            )}
-            {loading && deploymentRows.length === 0 && (
-              <tr><td colSpan={5}><EmptyState title="Loading deployment history" /></td></tr>
-            )}
-          </tbody>
-        </ResponsiveTable>
-      </Panel>
-    </div>
+            {formError && <InlineAlert message={formError} />}
+            <div>
+              <Button variant="primary" type="submit" disabled={loading || submitting || !selectedTarget}>
+                {submitting ? <Spinner /> : <UiIcon name="branch" />}
+                Record deployment now
+              </Button>
+            </div>
+          </form>
+        </Panel>
+      </div>
+    </>
   );
 }
 

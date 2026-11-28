@@ -1,16 +1,18 @@
-import { ChevronLeft, ChevronRight, Loader2, RefreshCw, ShieldCheck, UserCircle } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+// The dashboard's frame: web-kit's AppShell (sidebar, phone menu, theme switch, sign-out) with the
+// Aegrail mark, the page header with refresh and baseline actions, the global filters and the
+// action messages. Sidebar links are real addresses; clicks on them go through `onView`.
+import { AppShell, Button, Dot, type NavGroup } from "@rcooler/react-ui";
+import type { MouseEvent, ReactNode } from "react";
 import type { EstateModel } from "../../estate";
 import type { HubUser } from "../../types";
-import { navItems } from "../config/navigation";
+import { basePath, navGroups, navItems, themeStorageKey, viewKeys, viewPath } from "../config/navigation";
 import { viewSubtitle } from "../model/viewModels";
 import type { FilterState, SiteRow, ViewKey } from "../types";
 import { formatRelative } from "../utils/time";
-import { userInitials } from "../utils/users";
+import { AegrailMark } from "./AegrailMark";
 import { GlobalFilters } from "./GlobalFilters";
-import { InlineAlert, InlineSuccess } from "./common";
-
-const sidebarStorageKey = "aegrail.dashboard.sidebarCollapsed";
+import { InlineAlert, InlineSuccess, PageHeader } from "./common";
+import { Spinner, UiIcon } from "./UiIcon";
 
 export function DashboardShell({
   actionError,
@@ -22,6 +24,8 @@ export function DashboardShell({
   filters,
   lastLoadedAt,
   loading,
+  newScriptCount,
+  offlineNodeCount,
   onAcceptBaseline,
   onFilterChange,
   onFilterReset,
@@ -42,6 +46,8 @@ export function DashboardShell({
   filters: FilterState;
   lastLoadedAt: Date | null;
   loading: boolean;
+  newScriptCount: number;
+  offlineNodeCount: number;
   onAcceptBaseline: () => void;
   onFilterChange: (patch: Partial<FilterState>) => void;
   onFilterReset: () => void;
@@ -53,90 +59,84 @@ export function DashboardShell({
   visibleOpenIssueCountExact: boolean;
   view: ViewKey;
 }) {
-  const [isSidebarCollapsed, setSidebarCollapsed] = useState(() => {
-    if (typeof window === "undefined") {
-      return false;
-    }
-    const stored = window.localStorage.getItem(sidebarStorageKey);
-    if (stored !== null) {
-      return stored === "true";
-    }
-    return window.matchMedia("(max-width: 900px)").matches;
-  });
+  const activeKey: ViewKey = view === "issue" ? "issues" : view;
+  const counts: Partial<Record<ViewKey, { count: number; tone?: "warn" }>> = {
+    issues: { count: visibleOpenIssueCount },
+    nodes: { count: offlineNodeCount, tone: "warn" },
+    browser: { count: newScriptCount, tone: "warn" }
+  };
+  const nav: NavGroup[] = navGroups.map((group) => ({
+    ...(group.label ? { label: group.label } : {}),
+    items: group.items.map((item) => {
+      const counted = counts[item.key];
+      return {
+        href: viewPath(item.key),
+        label: item.label,
+        icon: item.icon,
+        current: item.key === activeKey,
+        ...(counted ? { count: counted.count, ...(counted.tone ? { countTone: counted.tone } : {}) } : {})
+      };
+    })
+  }));
 
-  useEffect(() => {
-    window.localStorage.setItem(sidebarStorageKey, String(isSidebarCollapsed));
-  }, [isSidebarCollapsed]);
+  // AppShell draws plain links; a plain left click on one changes the view without a page load.
+  function handleNavClick(event: MouseEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    const link = (event.target as Element).closest("a.nav");
+    const href = link?.getAttribute("href");
+    if (!href || !href.startsWith(basePath)) {
+      return;
+    }
+    const next = href.slice(basePath.length).split("/").filter(Boolean)[0] ?? "overview";
+    if (viewKeys.has(next as ViewKey)) {
+      event.preventDefault();
+      onView(next as ViewKey);
+    }
+  }
+
+  const title = navItems.find((item) => item.key === view)?.label ?? "Overview";
+  const refreshed = lastLoadedAt ? `updated ${formatRelative(lastLoadedAt.toISOString())}` : "not loaded yet";
+  const baselineCount = `${visibleOpenIssueCount}${visibleOpenIssueCountExact ? "" : "+"}`;
 
   return (
-    <div className={`app-shell ${isSidebarCollapsed ? "sidebar-collapsed" : ""}`}>
-      <aside className={`sidebar ${isSidebarCollapsed ? "collapsed" : ""}`}>
-        <a className="brand" href="/dashboard/" aria-label="Aegrail dashboard">
-          <img className="brand-logo-full" src={`${import.meta.env.BASE_URL}aegrail-horizontal-white.png`} alt="Aegrail" />
-          <img className="brand-logo-icon" src={`${import.meta.env.BASE_URL}icon.png`} alt="" aria-hidden="true" />
-        </a>
-        <button
-          className="sidebar-toggle"
-          type="button"
-          aria-controls="dashboard-side-nav"
-          aria-expanded={!isSidebarCollapsed}
-          aria-label={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-          aria-pressed={isSidebarCollapsed}
-          title={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-          onClick={() => setSidebarCollapsed((current) => !current)}
-        >
-          {isSidebarCollapsed ? <ChevronRight size={17} /> : <ChevronLeft size={17} />}
-          <span>{isSidebarCollapsed ? "Expand" : "Collapse"}</span>
-        </button>
-        <nav className="side-nav" id="dashboard-side-nav" aria-label="Dashboard navigation">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = view === item.key || (view === "issue" && item.key === "issues");
-            return (
-              <button
-                aria-label={isSidebarCollapsed ? item.label : undefined}
-                className={active ? "active" : ""}
-                key={item.key}
-                title={isSidebarCollapsed ? item.label : undefined}
-                type="button"
-                onClick={() => onView(item.key)}
-              >
-                <Icon size={18} aria-hidden="true" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-        <div className="sidebar-foot">
-          <span className={`live-dot ${loading ? "loading" : "ok"}`} />
-          <span>{loading ? "Refreshing" : "Live"}</span>
-        </div>
-      </aside>
-
-      <main className="main">
-        <header className="topbar">
-          <div>
-            <p className="eyebrow">{viewSubtitle(view, filters, estate)}</p>
-            <h1>{view === "issue" ? "Issue detail" : navItems.find((item) => item.key === view)?.label ?? "Overview"}</h1>
-          </div>
-          <div className="topbar-actions">
-            <span className="last-refresh">{lastLoadedAt ? `Updated ${formatRelative(lastLoadedAt.toISOString())}` : "Not loaded yet"}</span>
-            {view !== "settings" && (
-              <button className="primary-button baseline-button" type="button" disabled={loading || actionLoading || visibleOpenIssueCount === 0} onClick={onAcceptBaseline}>
-                {actionLoading ? <Loader2 size={17} className="spin" /> : <ShieldCheck size={17} />}
-                <span>Accept baseline{visibleOpenIssueCount > 0 ? ` (${visibleOpenIssueCount}${visibleOpenIssueCountExact ? "" : "+"})` : ""}</span>
-              </button>
+    <div className="shell-root" onClick={handleNavClick}>
+      <AppShell
+        name="Aegrail"
+        subtitle="Incident triage"
+        mark={<AegrailMark />}
+        navLabel="Sections"
+        nav={nav}
+        footer={(
+          <span className="live" title={user?.email}>
+            <Dot state={loading ? "warn" : "ok"} />
+            {loading ? "Refreshing" : `Live · ${refreshed}`}
+          </span>
+        )}
+        themeLabel="Light theme"
+        themeKey={themeStorageKey}
+        signOut={{ label: "Sign out", onSignOut }}
+      >
+        {view !== "issue" && (
+          <PageHeader
+            title={title}
+            subtitle={viewSubtitle(view, filters, estate)}
+            actions={view === "settings" ? undefined : (
+              <>
+                <span className="mu sm">{lastLoadedAt ? `Updated ${formatRelative(lastLoadedAt.toISOString())}` : "Not loaded yet"}</span>
+                <Button disabled={loading || actionLoading || visibleOpenIssueCount === 0} onClick={onAcceptBaseline}>
+                  {actionLoading ? <Spinner /> : <UiIcon name="shield" />}
+                  Accept baseline{visibleOpenIssueCount > 0 ? ` (${baselineCount})` : ""}
+                </Button>
+                <Button disabled={loading} onClick={onRefresh}>
+                  {loading ? <Spinner /> : <UiIcon name="refresh" />}
+                  Refresh
+                </Button>
+              </>
             )}
-            <button className="icon-button" type="button" disabled={loading} onClick={onRefresh}>
-              {loading ? <Loader2 size={17} className="spin" /> : <RefreshCw size={17} />}
-              <span>Refresh</span>
-            </button>
-            <button className="avatar-button" type="button" onClick={onSignOut} title="Sign out">
-              <UserCircle size={17} />
-              <span>{userInitials(user)}</span>
-            </button>
-          </div>
-        </header>
+          />
+        )}
 
         {view !== "settings" && view !== "issue" && (
           <GlobalFilters
@@ -151,7 +151,7 @@ export function DashboardShell({
         {actionError && <InlineAlert message={actionError} />}
         {actionMessage && <InlineSuccess message={actionMessage} />}
         {children}
-      </main>
+      </AppShell>
     </div>
   );
 }

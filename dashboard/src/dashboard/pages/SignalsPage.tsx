@@ -1,18 +1,14 @@
-import { Activity } from "lucide-react";
+import { Chip } from "@rcooler/react-ui";
 import { collectorLabel, nodeLabel, signalTypeLabel } from "../model/viewModels";
 import type { SignalRow } from "../types";
-import { formatRelative } from "../utils/time";
-import { Panel, ResponsiveTable, SeverityPill, StatusPill } from "../components/common";
+import { formatDate, formatRelative } from "../utils/time";
+import { EmptyState, Panel, ResponsiveTable, SeverityPill, StatusPill } from "../components/common";
 
 export function SignalsPage({ rows }: { rows: SignalRow[] }) {
   const serviceCounts = summarizeServices(rows);
   return (
-    <Panel
-      title="Signals"
-      icon={Activity}
-      action={<SignalSummary counts={serviceCounts} total={rows.length} />}
-    >
-      <ResponsiveTable>
+    <Panel title="Signals" action={<SignalSummary counts={serviceCounts} total={rows.length} />}>
+      <ResponsiveTable caption="Signals">
         <thead>
           <tr>
             <th>Time</th>
@@ -25,49 +21,43 @@ export function SignalsPage({ rows }: { rows: SignalRow[] }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => {
-            const tone = signalTone(row);
-            return (
-              <tr className={`signal-row ${tone} ${signalRisk(row)} ${row.issue ? "has-issue" : ""}`} key={`${row.instance.key}:${row.event.id}`}>
-                <td className="signal-time">
-                  <strong>{formatRelative(row.event.event_time)}</strong>
-                  <small>{formatRelative(row.event.received_time)} received</small>
-                </td>
-                <td>
-                  <SiteIdentity row={row} />
-                </td>
-                <td>
-                  <div className="signal-title">
-                    <StatusPill value={signalTypeLabel(row.event)} tone={tone} />
-                    <strong>{row.event.message || signalTypeLabel(row.event)}</strong>
-                    <small>{row.event.type}</small>
-                  </div>
-                </td>
-                <td>
-                  <div className="signal-badges">
-                    <StatusPill value={row.service} tone={tone} />
-                    <span className="signal-badge">{collectorLabel(row.event)}</span>
-                    <span className="signal-badge">{nodeLabel(row.instance)}</span>
-                  </div>
-                </td>
-                <td><SeverityPill value={row.event.severity} /></td>
-                <td>
-                  <strong>{signalTarget(row)}</strong>
-                  <small>{signalContext(row)}</small>
-                </td>
-                <td>
-                  {row.issue ? (
-                    <div className="linked-issue">
-                      <SeverityPill value={row.issue.severity} />
-                      <span>{row.issue.title}</span>
-                    </div>
-                  ) : (
-                    <span className="signal-muted">No issue</span>
-                  )}
-                </td>
-              </tr>
-            );
-          })}
+          {rows.map((row) => (
+            <tr key={`${row.instance.key}:${row.event.id}`}>
+              <td className="num" title={formatDate(row.event.event_time)}>
+                <strong>{formatRelative(row.event.event_time)}</strong>
+                <small>{formatRelative(row.event.received_time)} received</small>
+              </td>
+              <td style={{ minWidth: 160 }}><SiteIdentity row={row} /></td>
+              <td style={{ minWidth: 220 }}>
+                <StatusPill value={signalTypeLabel(row.event)} tone="neutral" />
+                <div className="b" style={{ marginTop: 4 }}>{row.event.message || signalTypeLabel(row.event)}</div>
+                <small className="code-inline">{row.event.type}</small>
+              </td>
+              <td>
+                <div className="hd" style={{ gap: 4 }}>
+                  <Chip>{row.service}</Chip>
+                  <Chip>{collectorLabel(row.event)}</Chip>
+                </div>
+                <small>{nodeLabel(row.instance)}</small>
+              </td>
+              <td><SeverityPill value={row.event.severity} /></td>
+              <td style={{ minWidth: 180 }}>
+                <span className="code-inline">{signalTarget(row)}</span>
+                <small>{signalContext(row)}</small>
+              </td>
+              <td style={{ minWidth: 180 }}>
+                {row.issue ? (
+                  <>
+                    <SeverityPill value={row.issue.severity} />
+                    <small>{row.issue.title}</small>
+                  </>
+                ) : (
+                  <span className="mu">No issue</span>
+                )}
+              </td>
+            </tr>
+          ))}
+          {rows.length === 0 && <tr><td colSpan={7}><EmptyState title="No signals match the current filters" /></td></tr>}
         </tbody>
       </ResponsiveTable>
     </Panel>
@@ -76,10 +66,10 @@ export function SignalsPage({ rows }: { rows: SignalRow[] }) {
 
 function SignalSummary({ counts, total }: { counts: Array<[string, number]>; total: number }) {
   return (
-    <div className="signal-summary" aria-label="Signal counts">
-      <span>{total} total</span>
+    <div className="hd" style={{ gap: 6 }} aria-label="Signal counts">
+      <Chip tone="accent">{total} total</Chip>
       {counts.slice(0, 4).map(([service, count]) => (
-        <span key={service}>{service}: {count}</span>
+        <Chip key={service}>{service}: {count}</Chip>
       ))}
     </div>
   );
@@ -89,13 +79,13 @@ function SiteIdentity({ row }: { row: SignalRow }) {
   const iconURL = row.instance.iconUrls[0] ?? "";
   const initials = siteInitials(row.instance.projectName);
   return (
-    <div className="signal-site">
-      <span className="site-favicon" aria-hidden="true">
+    <div className="hd" style={{ gap: 10, flexWrap: "nowrap" }}>
+      <span className="site-ic" aria-hidden="true">
         <span>{initials}</span>
         {iconURL && <img src={iconURL} alt="" loading="lazy" onError={(event) => event.currentTarget.remove()} />}
       </span>
-      <span>
-        <strong>{row.instance.projectName}</strong>
+      <span style={{ minWidth: 0 }}>
+        <span className="b">{row.instance.projectName}</span>
         <small>{row.instance.companyName}</small>
       </span>
     </div>
@@ -110,19 +100,6 @@ function summarizeServices(rows: SignalRow[]) {
   return Array.from(counts.entries()).sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
 }
 
-function signalTone(row: SignalRow) {
-  if (row.event.type.startsWith("db.")) return "database";
-  if (row.event.type.startsWith("file.")) return "files";
-  if (row.event.type.startsWith("browser.")) return "browser";
-  if (row.event.type.includes("coverage") || row.event.type.includes("config")) return "config";
-  if (row.event.type.startsWith("agent.")) return "agent";
-  return "neutral";
-}
-
-function signalRisk(row: SignalRow) {
-  return row.event.severity === "critical" || row.event.severity === "high" ? "risk" : "";
-}
-
 function signalTarget(row: SignalRow) {
   return firstText(
     payloadText(row.event.payload, "url_redacted"),
@@ -132,7 +109,7 @@ function signalTarget(row: SignalRow) {
     row.event.target,
     row.event.host,
     row.event.hostname
-  ) || "-";
+  ) || "—";
 }
 
 function signalContext(row: SignalRow) {

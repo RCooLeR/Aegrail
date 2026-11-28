@@ -1,11 +1,13 @@
-import { CheckCircle2, Globe, Loader2, ShieldCheck, XCircle } from "lucide-react";
+import { Button, Select, Tabs } from "@rcooler/react-ui";
 import { useState } from "react";
 import { browserScriptLabel } from "../model/viewModels";
 import type { AllowlistRow, BrowserScriptRow } from "../types";
 import { formatRelative } from "../utils/time";
-import { EmptyState, InlineAlert, Panel, ResponsiveTable, SeverityPill, StatusPill } from "../components/common";
+import { EmptyState, InlineAlert, MetricCard, Panel, ResponsiveTable, SeverityPill, StatusPill } from "../components/common";
+import { Spinner, UiIcon } from "../components/UiIcon";
 
 type ScriptFilter = "all" | "unallowlisted" | "tag-managers" | "inline";
+type ScriptTab = "scripts" | "allowlist";
 
 export function BrowserScriptsPage({
   actionLoading,
@@ -24,6 +26,7 @@ export function BrowserScriptsPage({
   onUpdateEntry: (row: AllowlistRow, status: string) => Promise<void>;
   scriptRows: BrowserScriptRow[];
 }) {
+  const [tab, setTab] = useState<ScriptTab>("scripts");
   const [filter, setFilter] = useState<ScriptFilter>("unallowlisted");
   const [error, setError] = useState("");
   const [selectedScriptKeys, setSelectedScriptKeys] = useState<Set<string>>(() => new Set());
@@ -142,207 +145,202 @@ export function BrowserScriptsPage({
     });
   }
 
-  return (
-    <div className="page-stack">
-      {error && <InlineAlert message={error} />}
-      <Panel
-        title="Browser scripts"
-        icon={Globe}
-        action={
-          <select value={filter} onChange={(event) => setFilter(event.target.value as ScriptFilter)}>
-            <option value="unallowlisted">Not allow-listed</option>
-            <option value="all">All recent scripts</option>
-            <option value="tag-managers">Tag managers</option>
-            <option value="inline">Inline scripts</option>
-          </select>
-        }
-      >
-        <div className="bulk-action-bar">
-          <span>{selectedScriptRows.length} selected</span>
-          <button
-            className="ghost-button compact"
-            disabled={actionLoading || allowableScriptRows.length === 0}
-            onClick={() => void handleBulkAllow()}
-            type="button"
-          >
-            {actionLoading ? <Loader2 size={14} className="spin" /> : <ShieldCheck size={14} />}
-            Allow selected
-          </button>
-          {selectedScriptRows.length > 0 && (
-            <button className="link-button" type="button" disabled={actionLoading} onClick={() => setSelectedScriptKeys(new Set())}>
-              Clear
-            </button>
-          )}
-        </div>
-        <ResponsiveTable>
-          <thead>
-            <tr>
-              <th className="select-cell">
-                <input
-                  aria-label="Select all visible scripts"
-                  checked={allVisibleScriptsSelected}
-                  disabled={displayedScripts.length === 0}
-                  onChange={(event) => toggleVisibleScripts(event.target.checked)}
-                  type="checkbox"
-                />
-              </th>
-              <th>Severity</th>
-              <th>Script</th>
-              <th>Page</th>
-              <th>Company / Site</th>
-              <th>Node</th>
-              <th>Status</th>
-              <th>Seen</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {displayedScripts.map((row) => (
-              <tr key={`${row.instance.key}:${row.script.event_id}`}>
-                <td className="select-cell">
-                  <input
-                    aria-label={`Select ${browserScriptLabel(row.script)}`}
-                    checked={selectedScriptKeys.has(scriptRowKey(row))}
-                    onChange={(event) => toggleScript(row, event.target.checked)}
-                    type="checkbox"
-                  />
-                </td>
-                <td><SeverityPill value={row.script.severity} /></td>
-                <td>
-                  <strong>{browserScriptLabel(row.script)}</strong>
-                  <small>{browserScriptMeta(row.script)}</small>
-                  {row.script.inline_preview && (
-                    <pre className="script-preview">{row.script.inline_preview}{row.script.inline_preview_truncated ? "\n..." : ""}</pre>
-                  )}
-                </td>
-                <td><small>{row.script.page_url || row.script.final_url || "-"}</small></td>
-                <td>{row.instance.companyName}<small>{row.instance.projectName}</small></td>
-                <td>{row.instance.appName}</td>
-                <td>{row.allowlisted ? <StatusPill value="active" /> : <StatusPill value="new" />}</td>
-                <td>{formatRelative(row.script.event_time)}</td>
-                <td>
-                  {!row.allowlisted && (
-                    <button
-                      className="ghost-button compact"
-                      disabled={actionLoading}
-                      onClick={() => void handleAllow(row)}
-                      type="button"
-                    >
-                      {actionLoading ? <Loader2 size={14} className="spin" /> : <ShieldCheck size={14} />}
-                      Allow
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-            {filteredScripts.length === 0 && (
-              <tr><td colSpan={9}><EmptyState title="No browser scripts match" /></td></tr>
-            )}
-          </tbody>
-        </ResponsiveTable>
-      </Panel>
+  const newScripts = scriptRows.filter((row) => !row.allowlisted).length;
+  const allowedScripts = scriptRows.length - newScripts;
+  const pages = new Set(scriptRows.map((row) => row.script.page_url || row.script.final_url).filter(Boolean)).size;
+  const sites = new Set(scriptRows.map((row) => `${row.instance.companySlug}/${row.instance.projectSlug}`)).size;
+  const inactiveEntries = allowlistRows.filter((row) => row.entry.status !== "active").length;
 
-      <Panel title="Script allowlist" icon={ShieldCheck}>
-        <div className="bulk-action-bar">
-          <span>{selectedAllowlistRows.length} selected</span>
-          <button
-            className="ghost-button compact"
-            disabled={actionLoading || selectedAllowlistRows.length === 0}
-            onClick={() => void handleBulkEntry("revoked")}
-            type="button"
-          >
-            {actionLoading ? <Loader2 size={14} className="spin" /> : <XCircle size={14} />}
-            Revoke
-          </button>
-          <button
-            className="ghost-button compact"
-            disabled={actionLoading || selectedAllowlistRows.length === 0}
-            onClick={() => void handleBulkEntry("active")}
-            type="button"
-          >
-            <CheckCircle2 size={14} />
-            Reinstate
-          </button>
-          {selectedAllowlistRows.length > 0 && (
-            <button className="link-button" type="button" disabled={actionLoading} onClick={() => setSelectedAllowlistKeys(new Set())}>
-              Clear
-            </button>
+  return (
+    <>
+      {error && <InlineAlert message={error} />}
+      <section className="g4" aria-label="Browser script summary">
+        <MetricCard label="New scripts" value={newScripts} note="not on the allowlist" tone={newScripts > 0 ? "warning" : "ok"} />
+        <MetricCard label="Allowed" value={allowedScripts} note="matched an allowlist entry" />
+        <MetricCard label="Pages with scripts" value={pages} note={`on ${sites} site${sites === 1 ? "" : "s"}`} />
+        <MetricCard label="Allowlist entries" value={allowlistRows.length} note={`${inactiveEntries} not active`} />
+      </section>
+
+      <Tabs
+        label="Browser scripts"
+        items={[
+          { key: "scripts", label: `Scripts (${scriptRows.length})`, current: tab === "scripts", onSelect: () => setTab("scripts") },
+          { key: "allowlist", label: `Allowlist (${allowlistRows.length})`, current: tab === "allowlist", onSelect: () => setTab("allowlist") }
+        ]}
+      />
+
+      {tab === "scripts" && (
+        <Panel
+          title="Browser scripts"
+          action={(
+            <Select aria-label="Which scripts" value={filter} onChange={(event) => setFilter(event.target.value as ScriptFilter)}>
+              <option value="unallowlisted">Not allow-listed</option>
+              <option value="all">All recent scripts</option>
+              <option value="tag-managers">Tag managers</option>
+              <option value="inline">Inline scripts</option>
+            </Select>
           )}
-        </div>
-        <ResponsiveTable>
-          <thead>
-            <tr>
-              <th className="select-cell">
-                <input
-                  aria-label="Select all allowlist entries"
-                  checked={allAllowlistRowsSelected}
-                  disabled={allowlistRows.length === 0}
-                  onChange={(event) => toggleAllAllowlistEntries(event.target.checked)}
-                  type="checkbox"
-                />
-              </th>
-              <th>Kind</th>
-              <th>Value</th>
-              <th>Page scope</th>
-              <th>Company / Site</th>
-              <th>Reason</th>
-              <th>Approved by</th>
-              <th>Status</th>
-              <th>Updated</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {allowlistRows.map((row) => (
-              <tr key={`${row.instance.key}:${row.entry.id}`}>
-                <td className="select-cell">
+        >
+          <div className="selbar" role="group" aria-label="Selected scripts">
+            <span className="b">{selectedScriptRows.length} selected</span>
+            <Button disabled={actionLoading || allowableScriptRows.length === 0} onClick={() => void handleBulkAllow()}>
+              {actionLoading ? <Spinner /> : <UiIcon name="check" />}
+              Allow selected
+            </Button>
+            {selectedScriptRows.length > 0 && (
+              <Button variant="ghost" disabled={actionLoading} onClick={() => setSelectedScriptKeys(new Set())}>Clear</Button>
+            )}
+            {filteredScripts.length > displayedScripts.length && <small className="note">Showing the first {displayedScripts.length} of {filteredScripts.length}.</small>}
+          </div>
+          <ResponsiveTable caption="Browser scripts">
+            <thead>
+              <tr>
+                <th className="ck-cell">
                   <input
-                    aria-label={`Select ${row.entry.value}`}
-                    checked={selectedAllowlistKeys.has(allowlistRowKey(row))}
-                    onChange={(event) => toggleAllowlistEntry(row, event.target.checked)}
+                    aria-label="Select all visible scripts"
+                    checked={allVisibleScriptsSelected}
+                    disabled={displayedScripts.length === 0}
+                    onChange={(event) => toggleVisibleScripts(event.target.checked)}
                     type="checkbox"
                   />
-                </td>
-                <td>{row.entry.kind}</td>
-                <td><strong>{row.entry.value}</strong></td>
-                <td><small>{row.entry.page_url || "all pages"}</small></td>
-                <td>{row.instance.companyName}<small>{row.instance.projectName}</small></td>
-                <td>{row.entry.reason || "-"}</td>
-                <td>{row.entry.approved_by || "-"}</td>
-                <td><StatusPill value={row.entry.status} /></td>
-                <td>{formatRelative(row.entry.updated_at)}</td>
-                <td>
-                  {row.entry.status === "active" ? (
-                    <button
-                      className="ghost-button compact"
-                      disabled={actionLoading}
-                      onClick={() => void handleEntry(row, "revoked")}
-                      type="button"
-                    >
-                      <XCircle size={14} />
-                      Revoke
-                    </button>
-                  ) : (
-                    <button
-                      className="ghost-button compact"
-                      disabled={actionLoading}
-                      onClick={() => void handleEntry(row, "active")}
-                      type="button"
-                    >
-                      <CheckCircle2 size={14} />
-                      Reinstate
-                    </button>
-                  )}
-                </td>
+                </th>
+                <th>Severity</th>
+                <th>Script</th>
+                <th>Page</th>
+                <th>Company / Site</th>
+                <th>Status</th>
+                <th className="ar">Seen</th>
+                <th><span className="sr">Actions</span></th>
               </tr>
-            ))}
-            {allowlistRows.length === 0 && (
-              <tr><td colSpan={10}><EmptyState title="No allowlist entries yet" /></td></tr>
+            </thead>
+            <tbody>
+              {displayedScripts.map((row) => {
+                const checked = selectedScriptKeys.has(scriptRowKey(row));
+                return (
+                  <tr className={checked ? "sel" : ""} key={`${row.instance.key}:${row.script.event_id}`}>
+                    <td className="ck-cell">
+                      <input
+                        aria-label={`Select ${browserScriptLabel(row.script)}`}
+                        checked={checked}
+                        onChange={(event) => toggleScript(row, event.target.checked)}
+                        type="checkbox"
+                      />
+                    </td>
+                    <td><SeverityPill value={row.script.severity} /></td>
+                    <td style={{ minWidth: 260, maxWidth: 420 }}>
+                      <span className="code-inline b">{browserScriptLabel(row.script)}</span>
+                      <small>{browserScriptMeta(row.script)} · {row.instance.appName}</small>
+                      {row.script.inline_preview && (
+                        <pre className="code scrolling" style={{ marginTop: 6 }}>{row.script.inline_preview}{row.script.inline_preview_truncated ? "\n…" : ""}</pre>
+                      )}
+                    </td>
+                    <td style={{ minWidth: 200 }}><span className="code-inline">{row.script.page_url || row.script.final_url || "—"}</span></td>
+                    <td style={{ minWidth: 160 }}>{row.instance.companyName}<small>{row.instance.projectName}</small></td>
+                    <td>{row.allowlisted ? <StatusPill value="Allowed" tone="healthy" icon="check" /> : <StatusPill value="New" tone="warning" />}</td>
+                    <td className="ar mu">{formatRelative(row.script.event_time)}</td>
+                    <td>
+                      {!row.allowlisted && (
+                        <Button variant="ghost" disabled={actionLoading} onClick={() => void handleAllow(row)}>
+                          {actionLoading ? <Spinner /> : <UiIcon name="check" />}
+                          Allow
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+              {filteredScripts.length === 0 && (
+                <tr><td colSpan={8}><EmptyState title="No browser scripts match" /></td></tr>
+              )}
+            </tbody>
+          </ResponsiveTable>
+        </Panel>
+      )}
+
+      {tab === "allowlist" && (
+        <Panel title="Script allowlist" action={<span className="mu sm">entries apply to the company or site shown</span>}>
+          <div className="selbar" role="group" aria-label="Selected allowlist entries">
+            <span className="b">{selectedAllowlistRows.length} selected</span>
+            <Button disabled={actionLoading || selectedAllowlistRows.length === 0} onClick={() => void handleBulkEntry("revoked")}>
+              {actionLoading ? <Spinner /> : <UiIcon name="close" />}
+              Revoke
+            </Button>
+            <Button disabled={actionLoading || selectedAllowlistRows.length === 0} onClick={() => void handleBulkEntry("active")}>
+              <UiIcon name="check" />
+              Reinstate
+            </Button>
+            {selectedAllowlistRows.length > 0 && (
+              <Button variant="ghost" disabled={actionLoading} onClick={() => setSelectedAllowlistKeys(new Set())}>Clear</Button>
             )}
-          </tbody>
-        </ResponsiveTable>
-      </Panel>
-    </div>
+          </div>
+          <ResponsiveTable caption="Script allowlist">
+            <thead>
+              <tr>
+                <th className="ck-cell">
+                  <input
+                    aria-label="Select all allowlist entries"
+                    checked={allAllowlistRowsSelected}
+                    disabled={allowlistRows.length === 0}
+                    onChange={(event) => toggleAllAllowlistEntries(event.target.checked)}
+                    type="checkbox"
+                  />
+                </th>
+                <th>Kind</th>
+                <th>Value</th>
+                <th>Page scope</th>
+                <th>Company / Site</th>
+                <th>Reason</th>
+                <th>Approved by</th>
+                <th>Status</th>
+                <th className="ar">Updated</th>
+                <th><span className="sr">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {allowlistRows.map((row) => {
+                const checked = selectedAllowlistKeys.has(allowlistRowKey(row));
+                return (
+                  <tr className={checked ? "sel" : ""} key={`${row.instance.key}:${row.entry.id}`}>
+                    <td className="ck-cell">
+                      <input
+                        aria-label={`Select ${row.entry.value}`}
+                        checked={checked}
+                        onChange={(event) => toggleAllowlistEntry(row, event.target.checked)}
+                        type="checkbox"
+                      />
+                    </td>
+                    <td><StatusPill value={row.entry.kind} tone="neutral" /></td>
+                    <td style={{ minWidth: 200, maxWidth: 320 }}><span className="code-inline">{row.entry.value}</span></td>
+                    <td><span className="code-inline">{row.entry.page_url || "all pages"}</span></td>
+                    <td style={{ minWidth: 160 }}>{row.instance.companyName}<small>{row.instance.projectName}</small></td>
+                    <td>{row.entry.reason || "—"}</td>
+                    <td>{row.entry.approved_by || "—"}</td>
+                    <td><StatusPill value={row.entry.status} /></td>
+                    <td className="ar mu">{formatRelative(row.entry.updated_at)}</td>
+                    <td>
+                      {row.entry.status === "active" ? (
+                        <Button variant="ghost" disabled={actionLoading} onClick={() => void handleEntry(row, "revoked")}>
+                          <UiIcon name="close" />
+                          Revoke
+                        </Button>
+                      ) : (
+                        <Button variant="ghost" disabled={actionLoading} onClick={() => void handleEntry(row, "active")}>
+                          <UiIcon name="check" />
+                          Reinstate
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+              {allowlistRows.length === 0 && (
+                <tr><td colSpan={10}><EmptyState title="No allowlist entries yet" /></td></tr>
+              )}
+            </tbody>
+          </ResponsiveTable>
+        </Panel>
+      )}
+    </>
   );
 }
 
@@ -350,8 +348,8 @@ function browserScriptMeta(script: BrowserScriptRow["script"]) {
   if (isInlineScript(script)) {
     const parts = ["inline script"];
     if (script.inline_bytes) parts.push(`${script.inline_bytes.toLocaleString()} bytes`);
-    if (script.sha256) parts.push(`sha256 ${script.sha256.slice(0, 12)}...`);
-    return parts.join(" / ");
+    if (script.sha256) parts.push(`sha256 ${script.sha256.slice(0, 12)}…`);
+    return parts.join(" · ");
   }
   return script.url_redacted ?? script.url ?? script.target;
 }

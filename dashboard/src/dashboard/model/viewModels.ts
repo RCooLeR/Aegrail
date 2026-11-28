@@ -308,16 +308,16 @@ function friendlyActionHints(hints: string[]) {
 export function viewSubtitle(view: ViewKey, filters: FilterState, estate: EstateModel) {
   const company = filters.company === "all" ? "all companies" : estate.companies.find((item) => item.companySlug === filters.company)?.companyName ?? filters.company;
   switch (view) {
-    case "overview": return `What needs attention right now / ${company}`;
+    case "overview": return `What needs attention right now · ${company}`;
     case "nodes": return "Monitored runtime targets";
     case "issues": return "Working queue";
     case "issue": return "Issue investigation";
-    case "traffic": return "Requests, clients, paths, and network context";
-    case "bots": return "Bots, crawlers, and automated clients";
+    case "traffic": return "Requests, clients, paths and network context";
+    case "bots": return "Bots, crawlers and automated clients";
     case "signals": return "Raw events for investigation";
-    case "browser": return "Browser-rendered scripts and allowlist";
+    case "browser": return "Scripts the browser collector found on monitored pages, and the ones you allowed";
     case "deployments": return "Release markers and rollout context";
-    case "settings": return "Access, scope, defaults, and inventory";
+    case "settings": return "Your profile, triage defaults, the estate and who can sign in";
   }
 }
 
