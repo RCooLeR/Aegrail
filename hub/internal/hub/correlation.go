@@ -374,7 +374,18 @@ func isSuspiciousWebEvent(event domain.TimelineEvent) bool {
 		return status >= 500 ||
 			status == 401 ||
 			status == 403 ||
-			isAdminLikePath(path)
+			(isAdminLikePath(path) && !isReadOnlyHTTPMethod(method))
+	default:
+		return false
+	}
+}
+
+// isReadOnlyHTTPMethod covers page views. Someone opening a login or admin page
+// shortly before a plugin update is not suspicious web activity by itself.
+func isReadOnlyHTTPMethod(method string) bool {
+	switch method {
+	case "GET", "HEAD", "OPTIONS":
+		return true
 	default:
 		return false
 	}
@@ -452,7 +463,7 @@ func isSuspiciousExecutablePath(path string) bool {
 }
 
 func isDatabaseSecurityEvent(event domain.TimelineEvent) bool {
-	if !strings.HasPrefix(event.EventType, "db.") {
+	if !strings.HasPrefix(event.EventType, "db.") || isLowRiskCredentialChangeEvent(event) {
 		return false
 	}
 	if isDatabaseSnapshotDiffEvent(event) {
@@ -482,7 +493,7 @@ func isDatabaseSecurityEvent(event domain.TimelineEvent) bool {
 }
 
 func isDatabaseIdentitySecurityEvent(event domain.TimelineEvent) bool {
-	if !strings.HasPrefix(event.EventType, "db.") {
+	if !strings.HasPrefix(event.EventType, "db.") || isLowRiskCredentialChangeEvent(event) {
 		return false
 	}
 	if !isDatabaseChangeEventType(event.EventType) {
@@ -513,15 +524,58 @@ func isDatabaseChangeEventType(eventType string) bool {
 		strings.Contains(lower, "revoked")
 }
 
+// isPersistenceEvent reports evidence that something was set up to run again:
+// a host persistence event type, a suspicious WordPress cron hook, or a file
+// written to a system scheduler or service directory. It looks at the event
+// type and structured payload only. Matching "cron" in messages and paths made
+// every wp-cron.php request (WordPress's page-load pseudo-cron) and every
+// plugin file named *cron.php look like persistence.
 func isPersistenceEvent(event domain.TimelineEvent) bool {
-	lower := strings.ToLower(event.EventType + " " + event.Message + " " + event.Target)
-	return strings.Contains(lower, "cron.") ||
-		strings.Contains(lower, "cron ") ||
-		strings.Contains(lower, "scheduled_task") ||
-		strings.Contains(lower, "service.created") ||
-		strings.Contains(lower, "service.modified") ||
-		strings.Contains(lower, "systemd") ||
-		strings.Contains(lower, "process.created")
+	eventType := strings.ToLower(strings.TrimSpace(event.EventType))
+	switch {
+	case strings.Contains(eventType, "cron."),
+		strings.Contains(eventType, "scheduled_task"),
+		strings.Contains(eventType, "service.created"),
+		strings.Contains(eventType, "service.modified"),
+		strings.Contains(eventType, "systemd"),
+		strings.Contains(eventType, "process.created"):
+		return true
+	case strings.HasPrefix(eventType, "db.entity."):
+		return isSuspiciousWordPressCronEntityEvent(event)
+	case isFileMutationEventType(eventType):
+		return isSchedulerOrServiceFilePath(normalizedFileEventPath(event))
+	default:
+		return false
+	}
+}
+
+func isSuspiciousWordPressCronEntityEvent(event domain.TimelineEvent) bool {
+	entityType := strings.ToLower(firstNonEmpty(
+		payloadStringAny(event.Payload, "entity_type", ""),
+		event.Labels["db_entity_type"],
+	))
+	if entityType != "wordpress_cron" || event.EventType == "db.entity.removed" {
+		return false
+	}
+	current := payloadMap(event.Payload, "current")
+	return payloadBool(payloadMap(current, "attributes"), "suspicious") || payloadBool(current, "privileged")
+}
+
+func isSchedulerOrServiceFilePath(path string) bool {
+	path = "/" + strings.TrimPrefix(path, "/")
+	for _, marker := range []string{
+		"/etc/cron",
+		"/var/spool/cron/",
+		"/etc/systemd/system/",
+		"/lib/systemd/system/",
+		"/.config/systemd/user/",
+		"/etc/init.d/",
+	} {
+		if strings.Contains(path, marker) {
+			return true
+		}
+	}
+	return strings.HasSuffix(path, "/etc/rc.local")
 }
 
 func sameHostOrApp(a domain.TimelineEvent, b domain.TimelineEvent) bool {

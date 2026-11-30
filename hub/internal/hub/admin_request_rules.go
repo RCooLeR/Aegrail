@@ -10,8 +10,12 @@ import (
 
 const (
 	adminFailureBurstThreshold = 3
-	adminLoginBurstThreshold   = 5
-	adminAnomalyWindow         = 10 * time.Minute
+	// Most admin-path 404s come from scanners probing for panels that do not
+	// exist, so a burst driven by 404s needs far more requests than one driven
+	// by denied or throttled requests (401/403/429).
+	adminNotFoundBurstThreshold = 20
+	adminLoginBurstThreshold    = 5
+	adminAnomalyWindow          = 10 * time.Minute
 )
 
 type adminRequestObservation struct {
@@ -254,9 +258,64 @@ func adminSuccessAfterFailuresChains(observations []adminRequestObservation, cov
 
 func adminBurstChains(observations []adminRequestObservation, covered map[string]struct{}) []CorrelationChain {
 	var chains []CorrelationChain
-	chains = append(chains, adminBurstChainsByKind(observations, covered, "web-admin-failed-request-burst", "Admin failed request burst", adminFailureBurstThreshold, isAdminFailureObservation, domain.SeverityMedium, domain.ConfidenceHigh)...)
+	chains = append(chains, adminFailedRequestBurstChains(observations, covered)...)
 	chains = append(chains, adminBurstChainsByKind(observations, covered, "web-admin-login-post-burst", "Admin login POST burst", adminLoginBurstThreshold, isAdminLoginPostObservation, domain.SeverityMedium, domain.ConfidenceMedium)...)
 	return chains
+}
+
+// adminFailedRequestBurstChains raises one burst per remote and window when the
+// remote collects adminFailureBurstThreshold denied or throttled admin requests,
+// or adminNotFoundBurstThreshold failed admin requests of any kind (404s
+// included).
+func adminFailedRequestBurstChains(observations []adminRequestObservation, covered map[string]struct{}) []CorrelationChain {
+	var chains []CorrelationChain
+	for index, observation := range observations {
+		if !observation.RemoteKnown || adminObservationCovered(observation, covered) || !isAdminFailureObservation(observation) {
+			continue
+		}
+		until := observation.Event.EventTime.Add(adminAnomalyWindow)
+		group := []adminRequestObservation{observation}
+		denied := 0
+		if isAdminDeniedObservation(observation) {
+			denied++
+		}
+		for nextIndex := index + 1; nextIndex < len(observations) && !adminFailedBurstReached(denied, len(group)); nextIndex++ {
+			next := observations[nextIndex]
+			if next.Event.EventTime.After(until) {
+				break
+			}
+			if adminObservationCovered(next, covered) ||
+				next.RemoteFingerprint != observation.RemoteFingerprint ||
+				!isAdminFailureObservation(next) {
+				continue
+			}
+			group = append(group, next)
+			if isAdminDeniedObservation(next) {
+				denied++
+			}
+		}
+		if !adminFailedBurstReached(denied, len(group)) {
+			continue
+		}
+		for _, item := range group {
+			covered[item.Key] = struct{}{}
+		}
+		chains = append(chains, buildAdminRequestChain(adminRequestRule{
+			RuleID:      "web-admin-failed-request-burst",
+			Title:       "Admin failed request burst",
+			Severity:    domain.SeverityMedium,
+			Confidence:  domain.ConfidenceHigh,
+			Summary:     fmt.Sprintf("%d admin request(s) from remote %s within %s", len(group), observation.RemoteAddress, adminAnomalyWindow),
+			DedupeGroup: observation.RemoteFingerprint,
+			WindowStart: observation.Event.EventTime.Truncate(adminAnomalyWindow),
+			Events:      group,
+		}))
+	}
+	return chains
+}
+
+func adminFailedBurstReached(denied int, failures int) bool {
+	return denied >= adminFailureBurstThreshold || failures >= adminNotFoundBurstThreshold
 }
 
 func adminBurstChainsByKind(observations []adminRequestObservation, covered map[string]struct{}, ruleID string, title string, threshold int, match func(adminRequestObservation) bool, severity domain.Severity, confidence domain.Confidence) []CorrelationChain {
@@ -314,7 +373,7 @@ func adminToolProbeChains(observations []adminRequestObservation, covered map[st
 		chains = append(chains, buildAdminRequestChain(adminRequestRule{
 			RuleID:      "web-admin-tool-probe",
 			Title:       "Admin tool probe",
-			Severity:    domain.SeverityLow,
+			Severity:    domain.SeverityInfo,
 			Confidence:  domain.ConfidenceMedium,
 			Summary:     fmt.Sprintf("admin tool probe from remote %s: %s", observation.RemoteAddress, observation.Path),
 			DedupeGroup: observation.RemoteFingerprint + ":" + observation.Path,
@@ -332,7 +391,9 @@ func passwordResetRequestChains(observations []adminRequestObservation, covered 
 		severity:   domain.SeverityMedium,
 		confidence: domain.ConfidenceMedium,
 		match: func(observation adminRequestObservation) bool {
-			return observation.RemoteKnown && isPasswordResetRequestObservation(observation)
+			return observation.RemoteKnown &&
+				isPasswordResetRequestObservation(observation) &&
+				isPasswordResetReachedApplication(observation.Status)
 		},
 		groupKey: func(observation adminRequestObservation) string {
 			return observation.RemoteFingerprint + ":" + observation.Path
@@ -348,7 +409,7 @@ func adminLoginRequestChains(observations []adminRequestObservation, covered map
 	return adminRequestWindowChains(observations, covered, adminRequestWindowRule{
 		ruleID:     "web-admin-login-request",
 		title:      "Admin login request observed",
-		severity:   domain.SeverityLow,
+		severity:   domain.SeverityInfo,
 		confidence: domain.ConfidenceMedium,
 		match:      isAdminLoginRequestObservation,
 		groupKey: func(observation adminRequestObservation) string {
@@ -481,6 +542,10 @@ func isAdminFailureObservation(observation adminRequestObservation) bool {
 	return isFailureStatus(observation.Status) && isAdminRequestPath(observation.Path)
 }
 
+func isAdminDeniedObservation(observation adminRequestObservation) bool {
+	return isAdminFailureObservation(observation) && observation.Status != 404
+}
+
 func isAdminLoginPostObservation(observation adminRequestObservation) bool {
 	return isAdminLoginPostCandidate(observation)
 }
@@ -526,6 +591,13 @@ func isPasswordResetRequestObservation(observation adminRequestObservation) bool
 		return false
 	}
 	return isPasswordResetRequestText(observation.Path, observation.RequestText)
+}
+
+// isPasswordResetReachedApplication keeps reset requests that a reset endpoint
+// answered (2xx/3xx, or no status recorded). 4xx and 5xx answers are mostly
+// scanners probing reset routes of plugins the site does not run.
+func isPasswordResetReachedApplication(status int) bool {
+	return status == 0 || (status >= 200 && status < 400)
 }
 
 func isPasswordResetRequestText(path string, requestText string) bool {

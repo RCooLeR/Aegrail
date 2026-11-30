@@ -2,6 +2,7 @@ package hub
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -836,7 +837,19 @@ func prestashopConfigurationEntityRule(event domain.TimelineEvent, current map[s
 	previousSuspicious := payloadBool(previous, "suspicious")
 	currentSensitive := payloadBool(current, "sensitive")
 	previousSensitive := payloadBool(previous, "sensitive")
+	configName := firstNonEmpty(
+		payloadStringAny(current, "config_name", ""),
+		payloadStringAny(previous, "config_name", ""),
+		prestashopConfigurationNameFromTarget(event.Target),
+	)
 	switch {
+	case category == "payment" && isPrestashopSandboxCredentialConfig(configName):
+		return databaseSnapshotRule{
+			RuleID:     "prestashop-payment-sandbox-configuration-changed",
+			Title:      "PrestaShop payment sandbox credential changed",
+			Severity:   domain.SeverityLow,
+			Confidence: domain.ConfidenceHigh,
+		}
 	case category == "payment":
 		return databaseSnapshotRule{
 			RuleID:     "prestashop-payment-configuration-changed",
@@ -908,6 +921,62 @@ func isPrestashopNoisyConfigurationEntityEvent(event domain.TimelineEvent) bool 
 		prestashopConfigurationNameFromTarget(event.Target),
 	))
 	return isPrestashopRotatingAccessTokenConfig(configName)
+}
+
+// isExpectedCredentialRotationEvent reports a database change that a monitored
+// application makes on its own schedule, such as a payment module refreshing
+// its OAuth access token. The event stays on the timeline as evidence, but it
+// raises no finding and is not a security follow-up in correlation chains.
+func isExpectedCredentialRotationEvent(event domain.TimelineEvent) bool {
+	return isPrestashopNoisyConfigurationEntityEvent(event)
+}
+
+// isLowRiskCredentialChangeEvent reports credential changes that must not turn
+// a file change into a database security chain: expected rotation, and sandbox
+// payment credentials, which keep their own low-severity finding.
+func isLowRiskCredentialChangeEvent(event domain.TimelineEvent) bool {
+	return isExpectedCredentialRotationEvent(event) || isPrestashopSandboxCredentialEvent(event)
+}
+
+func isPrestashopSandboxCredentialEvent(event domain.TimelineEvent) bool {
+	if !strings.HasPrefix(event.EventType, "db.entity.") {
+		return false
+	}
+	profile := strings.ToLower(firstNonEmpty(
+		payloadStringAny(event.Payload, "profile", ""),
+		event.Labels["db_profile"],
+	))
+	entityType := strings.ToLower(firstNonEmpty(
+		payloadStringAny(event.Payload, "entity_type", ""),
+		event.Labels["db_entity_type"],
+	))
+	if (profile != "prestashop" && profile != "ps") || entityType != "prestashop_configuration" {
+		return false
+	}
+	return prestashopConfigurationEntityRule(
+		event,
+		payloadMap(payloadMap(event.Payload, "current"), "attributes"),
+		payloadMap(payloadMap(event.Payload, "previous"), "attributes"),
+	).RuleID == "prestashop-payment-sandbox-configuration-changed"
+}
+
+// isPrestashopSandboxCredentialConfig reports a payment module's sandbox
+// credential, such as PAYPAL_EC_SECRET_SANDBOX. Reconnecting a module rewrites
+// these together with the live keys; they do not take real payments. The
+// sandbox mode switch itself (PAYPAL_SANDBOX) carries no credential word and
+// stays a payment configuration change.
+func isPrestashopSandboxCredentialConfig(upperName string) bool {
+	parts := strings.Split(strings.ToUpper(strings.TrimSpace(upperName)), "_")
+	if !slices.Contains(parts, "SANDBOX") {
+		return false
+	}
+	for _, part := range parts {
+		switch part {
+		case "SECRET", "CLIENTID", "CLIENT", "KEY", "APIKEY", "TOKEN", "PASSWORD", "PWD", "SIGNATURE", "USERNAME", "USER", "MERCHANT", "WEBHOOK":
+			return true
+		}
+	}
+	return false
 }
 
 func prestashopConfigurationNameFromTarget(target string) string {

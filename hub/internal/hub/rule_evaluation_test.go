@@ -17,8 +17,8 @@ func TestEvaluateBuiltInRuleFixturesPass(t *testing.T) {
 	if summary.Failed != 0 {
 		t.Fatalf("summary = %#v, want all fixtures passing", summary)
 	}
-	if summary.Passed != 12 || len(summary.Fixtures) != 12 {
-		t.Fatalf("fixture counts = passed %d total %d, want 12", summary.Passed, len(summary.Fixtures))
+	if summary.Passed != 14 || len(summary.Fixtures) != 14 {
+		t.Fatalf("fixture counts = passed %d total %d, want 14", summary.Passed, len(summary.Fixtures))
 	}
 	if summary.Signals < 23 {
 		t.Fatalf("signals = %d, want first-wave evaluation signals", summary.Signals)
@@ -57,6 +57,16 @@ func TestEvaluateBuiltInRuleFixturesPass(t *testing.T) {
 	webTraffic := byID["web-request-traffic-and-tor"]
 	if len(webTraffic.Actual) != 5 || !webTraffic.Passed {
 		t.Fatalf("web traffic fixture = %#v, want five expected web request signals", webTraffic)
+	}
+
+	routineNoise := byID["wordpress-routine-noise"]
+	if len(routineNoise.Actual) != 2 || !routineNoise.Passed {
+		t.Fatalf("routine noise fixture = %#v, want only the plugin change and an info Tor record", routineNoise)
+	}
+
+	rotation := byID["prestashop-payment-credential-rotation"]
+	if len(rotation.Actual) != 2 || !rotation.Passed {
+		t.Fatalf("credential rotation fixture = %#v, want the module file change and a low sandbox finding", rotation)
 	}
 
 	drift := byID["multi-host-file-drift"]

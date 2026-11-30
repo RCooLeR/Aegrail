@@ -147,7 +147,7 @@ func builtInRuleEvaluationCases() []ruleEvaluationCase {
 			expected: []RuleEvaluationExpectedSignal{
 				{ID: "web-admin-success-after-failures", Severity: domain.SeverityHigh, Confidence: domain.ConfidenceMedium},
 				{ID: "web-admin-login-post-burst", Severity: domain.SeverityMedium, Confidence: domain.ConfidenceMedium},
-				{ID: "web-admin-tool-probe", Severity: domain.SeverityLow, Confidence: domain.ConfidenceMedium},
+				{ID: "web-admin-tool-probe", Severity: domain.SeverityInfo, Confidence: domain.ConfidenceMedium},
 			},
 			evaluate: evaluateAdminRequestAnomalyFixture,
 		},
@@ -159,7 +159,7 @@ func builtInRuleEvaluationCases() []ruleEvaluationCase {
 				Description: "Single admin login POSTs and password-reset requests should produce deterministic web request findings.",
 			},
 			expected: []RuleEvaluationExpectedSignal{
-				{ID: "web-admin-login-request", Severity: domain.SeverityLow, Confidence: domain.ConfidenceMedium},
+				{ID: "web-admin-login-request", Severity: domain.SeverityInfo, Confidence: domain.ConfidenceMedium},
 				{ID: "web-password-reset-request", Severity: domain.SeverityMedium, Confidence: domain.ConfidenceMedium},
 			},
 			evaluate: evaluateAdminAccountRequestFixture,
@@ -176,9 +176,35 @@ func builtInRuleEvaluationCases() []ruleEvaluationCase {
 				{ID: "web-error-rate-spike", Severity: domain.SeverityMedium, Confidence: domain.ConfidenceHigh},
 				{ID: "web-admin-post-volume-spike", Severity: domain.SeverityMedium, Confidence: domain.ConfidenceHigh},
 				{ID: "web-tor-admin-request", Severity: domain.SeverityMedium, Confidence: domain.ConfidenceHigh},
-				{ID: "web-tor-request-observed", Severity: domain.SeverityLow, Confidence: domain.ConfidenceMedium},
+				{ID: "web-tor-request-observed", Severity: domain.SeverityInfo, Confidence: domain.ConfidenceMedium},
 			},
 			evaluate: evaluateWebRequestTrafficAndTorFixture,
+		},
+		{
+			fixture: RuleEvaluationFixture{
+				ID:          "wordpress-routine-noise",
+				Name:        "WordPress Routine Noise",
+				Kind:        "noise",
+				Description: "A login page view, a failed reset probe, a Tor login page view and admin 404 scanning before a plugin update with cron-named files, then wp-cron.php and a client refused with 503 block pages, should leave only the plugin change and an info Tor record.",
+			},
+			expected: []RuleEvaluationExpectedSignal{
+				{ID: "file-plugin-theme-module-changed", Severity: domain.SeverityMedium, Confidence: domain.ConfidenceMedium},
+				{ID: "web-tor-request-observed", Severity: domain.SeverityInfo, Confidence: domain.ConfidenceMedium},
+			},
+			evaluate: evaluateWordPressRoutineNoiseFixture,
+		},
+		{
+			fixture: RuleEvaluationFixture{
+				ID:          "prestashop-payment-credential-rotation",
+				Name:        "PrestaShop Payment Credential Rotation",
+				Kind:        "database_snapshot",
+				Description: "A PayPal access token refresh after a module file change should raise nothing, and a sandbox secret change should stay a low-severity finding.",
+			},
+			expected: []RuleEvaluationExpectedSignal{
+				{ID: "file-plugin-theme-module-changed", Severity: domain.SeverityMedium, Confidence: domain.ConfidenceMedium},
+				{ID: "prestashop-payment-sandbox-configuration-changed", Severity: domain.SeverityLow, Confidence: domain.ConfidenceHigh},
+			},
+			evaluate: evaluatePrestaShopPaymentCredentialRotationFixture,
 		},
 		{
 			fixture: RuleEvaluationFixture{
@@ -394,10 +420,47 @@ func evaluateWebRequestTrafficAndTorFixture(now time.Time) []RuleEvaluationSigna
 		events = append(events, evaluationAccessEvent(fmt.Sprintf("evt-admin-post-%02d", index), now.Add(2*time.Minute+time.Duration(index)*10*time.Second), "POST", "/wp-login.php", 200, fmt.Sprintf("203.0.113.%d", 10+index), nil))
 	}
 	events = append(events,
-		evaluationAccessEvent("evt-tor-admin", now.Add(4*time.Minute), "GET", "/wp-admin/", 403, "203.0.113.200", map[string]any{"remote_is_tor": true}),
+		evaluationAccessEvent("evt-tor-admin", now.Add(4*time.Minute), "POST", "/wp-admin/post.php", 302, "203.0.113.200", map[string]any{"remote_is_tor": true}),
 		evaluationAccessEvent("evt-tor-public", now.Add(5*time.Minute), "GET", "/", 200, "203.0.113.201", map[string]any{"remote_network": "tor_exit"}),
 	)
 	return correlationEvaluationSignals(events, 30*time.Minute)
+}
+
+func evaluateWordPressRoutineNoiseFixture(now time.Time) []RuleEvaluationSignal {
+	events := []domain.TimelineEvent{
+		evaluationAccessEvent("evt-noise-login-view", now, "GET", "/wp-login.php", 200, "203.0.113.70", nil),
+		evaluationAccessEvent("evt-noise-reset-probe", now.Add(time.Minute), "GET", "/wp-json/kirki/v1/forgot-password", 404, "198.51.100.71", nil),
+		evaluationAccessEvent("evt-noise-tor-login-view", now.Add(2*time.Minute), "GET", "/wp-login.php", 302, "198.51.100.72", map[string]any{"remote_is_tor": true}),
+	}
+	for index := range 5 {
+		events = append(events, evaluationAccessEvent(fmt.Sprintf("evt-noise-admin-404-%d", index), now.Add(3*time.Minute+time.Duration(index)*10*time.Second), "GET", fmt.Sprintf("/admin/setup-%d.php", index), 404, "198.51.100.73", nil))
+	}
+	events = append(events,
+		evaluationTimelineEvent("evt-noise-plugin-main", now.Add(10*time.Minute), "file.modified", "wp-content/plugins/security/core/core.php", domain.SeverityInfo, map[string]any{
+			"relative_path": "wp-content/plugins/security/core/core.php",
+			"sha256":        "plugin-main",
+		}),
+		evaluationTimelineEvent("evt-noise-plugin-cron", now.Add(10*time.Minute+time.Second), "file.modified", "wp-content/plugins/security/core/lib/class-scheduler-cron.php", domain.SeverityInfo, map[string]any{
+			"relative_path": "wp-content/plugins/security/core/lib/class-scheduler-cron.php",
+			"sha256":        "plugin-cron",
+		}),
+		evaluationAccessEvent("evt-noise-wp-cron", now.Add(11*time.Minute), "GET", "/wp-cron.php?doing_wp_cron=1", 200, "203.0.113.75", nil),
+	)
+	for index := range 12 {
+		events = append(events, evaluationAccessEvent(fmt.Sprintf("evt-noise-blocked-%02d", index), now.Add(12*time.Minute+time.Duration(index)*10*time.Second), "POST", "/xmlrpc.php", 503, "198.51.100.74", nil))
+	}
+	return correlationEvaluationSignals(events, 30*time.Minute)
+}
+
+func evaluatePrestaShopPaymentCredentialRotationFixture(now time.Time) []RuleEvaluationSignal {
+	return correlationEvaluationSignals([]domain.TimelineEvent{
+		evaluationTimelineEvent("evt-rotation-module-file", now, "file.modified", "modules/paypal/paypal.php", domain.SeverityInfo, map[string]any{
+			"relative_path": "modules/paypal/paypal.php",
+			"sha256":        "paypal-module",
+		}),
+		prestashopPaymentConfigurationEvent("evt-rotation-access-token", now.Add(5*time.Minute), "PAYPAL_ACCESS_TOKEN"),
+		prestashopPaymentConfigurationEvent("evt-rotation-sandbox-secret", now.Add(6*time.Minute), "PAYPAL_EC_SECRET_SANDBOX"),
+	}, 30*time.Minute)
 }
 
 func evaluateWordPressAdminRoleFixture(now time.Time) []RuleEvaluationSignal {
@@ -611,6 +674,29 @@ func prestashopModuleEntityEvent(id string, eventTime time.Time) domain.Timeline
 			"signature":  "sig-module",
 			"attributes": map[string]any{"active": true, "module_name": "ps_checkout"},
 		},
+	})
+}
+
+func prestashopPaymentConfigurationEvent(id string, eventTime time.Time, configName string) domain.TimelineEvent {
+	attributes := func(signature string) map[string]any {
+		return map[string]any{
+			"type":      "prestashop_configuration",
+			"key":       "prestashop_configuration:" + configName,
+			"signature": signature,
+			"attributes": map[string]any{
+				"category":    "payment",
+				"config_name": configName,
+				"sensitive":   true,
+			},
+		}
+	}
+	return evaluationTimelineEvent(id, eventTime, "db.entity.changed", "prestashop:prestashop_configuration:"+configName, domain.SeverityMedium, map[string]any{
+		"database":    "prestashop",
+		"profile":     "prestashop",
+		"entity_type": "prestashop_configuration",
+		"entity_key":  "prestashop_configuration:" + configName,
+		"previous":    attributes("sig-" + configName + "-old"),
+		"current":     attributes("sig-" + configName + "-new"),
 	})
 }
 
