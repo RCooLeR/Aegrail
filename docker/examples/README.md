@@ -41,12 +41,16 @@ callback from it.
 
 The first visit to the dashboard creates the owner account while none exists.
 For Sign in with Google, create a Google OAuth client (Web application, redirect
-URI `<AEGRAIL_HUB_PUBLIC_URL>/api/v1/federation/callback`, scope `openid`), put
+URI `<AEGRAIL_HUB_PUBLIC_URL>/auth/oauth/google/callback`, scope `openid`), put
 the client secret and the client file in a directory next to the compose file
 (for example `oidc/google-client-secret` and `oidc/oidc.json`, see
 [Hub Install](../../docs/hub/install.md)), uncomment the `oidc` volume in
 `hub.compose.yaml` and set `AEGRAIL_HUB_OIDC_CONFIG_FILE=/etc/aegrail/oidc/oidc.json`
 in `.env.hub`.
+
+If an edge proxy routes by path, forward `/auth/oauth/google/callback` as well as
+`/api/v1/federation/*` to the Hub. The Google callback redirects to the existing federation
+completion route; the attempt cookie remains host-only and scoped to `/api/v1/federation`.
 
 Optional browser push keys can be generated with:
 

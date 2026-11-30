@@ -90,9 +90,12 @@ go run ./cmd/hub users reset-authenticator --email owner@example.test
 Sign in with Google (optional):
 
 1. In the Google Cloud console, APIs & Services, Credentials, create an OAuth client ID of type
-   **Web application**. Authorized redirect URI: `<AEGRAIL_HUB_PUBLIC_URL>/api/v1/federation/callback`,
-   for example `https://dash.example.test/api/v1/federation/callback` (for a local test,
-   `http://localhost:8787/api/v1/federation/callback`). No JavaScript origins are needed.
+   **Web application**. Authorized redirect URI: `<AEGRAIL_HUB_PUBLIC_URL>/auth/oauth/google/callback`,
+   for example `https://dash.example.test/auth/oauth/google/callback` (for a local test,
+   `http://localhost:8787/auth/oauth/google/callback`). No JavaScript origins are needed.
+   Route `/auth/oauth/google/callback` and `/api/v1/federation/*`
+   to the Hub through the edge proxy. The public callback first redirects to the existing federation
+   completion route so the browser sends its path-scoped attempt cookie.
 2. On the OAuth consent screen the Hub needs only the `openid` scope. "Testing" status with your
    own Google account as test user is enough.
 3. Save the client secret in its own file and write the client file next to it (the shared kit

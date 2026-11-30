@@ -12,6 +12,8 @@ import (
 
 const (
 	envOIDCConfigFile = "AEGRAIL_HUB_OIDC_CONFIG_FILE"
+	// GoogleCallbackPath is the fixed public redirect registered with Google.
+	GoogleCallbackPath = "/auth/oauth/google/callback"
 	// federationCookie names the cookie of a started Google sign-in or link.
 	federationCookie = "aegrail_oidc"
 )
@@ -46,7 +48,9 @@ func NewFederation(cfg Config) (*Federation, error) {
 	if len(file.SocialProviders) > 0 {
 		return nil, errors.New(envOIDCConfigFile + ": social_providers is not supported; point issuer at the provider itself")
 	}
-	provider, err := oidcsso.NewLazyProvider(file.Config(publicURL))
+	providerConfig := file.Config(publicURL)
+	providerConfig.RedirectURI = publicURL.ResolveReference(&url.URL{Path: GoogleCallbackPath}).String()
+	provider, err := oidcsso.NewLazyProvider(providerConfig)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", envOIDCConfigFile, err)
 	}

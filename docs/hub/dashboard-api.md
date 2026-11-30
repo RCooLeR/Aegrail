@@ -23,7 +23,8 @@ Session flow:
    authenticator can only use the `/api/v1/session/*` routes to turn it on. Turning it on ends
    every session of the account; the person signs in again with password and code.
 5. With `AEGRAIL_HUB_OIDC_CONFIG_FILE` set, `POST /api/v1/federation/start` sends the browser to
-   Google, and `GET /api/v1/federation/callback` returns it to `<public URL>/dashboard/`. A Google
+   Google. `GET /auth/oauth/google/callback` first redirects to `/api/v1/federation/callback`
+   with the original query; that completion route returns it to `<public URL>/dashboard/`. A Google
    identity signs in only the account it was linked to (`{link: true}` while signed in), by its
    exact issuer and subject; an email address links nothing.
 
@@ -70,7 +71,8 @@ Access levels used by the router:
 | `POST` | `/api/v1/setup` | public while no user exists | First visit: `{email, display_name, password}` creates the owner and signs it in; afterwards `409 setup_done`. |
 | `GET` | `/api/v1/federation` | public | `{enabled, passive, social_providers}`; `404 federation_disabled` without Google sign-in. |
 | `POST` | `/api/v1/federation/start` | public; `{link: true}` needs a session | `{authorization_url}` to send the browser to. |
-| `GET` | `/api/v1/federation/callback` | Google's redirect | `303` to `/dashboard/`, plain or with `?signin=failed`, `?link=done`, `failed` or `conflict`. |
+| `GET` | `/auth/oauth/google/callback` | Google's registered redirect | `303` to the same-origin `/api/v1/federation/callback` with the unchanged query, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. |
+| `GET` | `/api/v1/federation/callback` | federation completion | Validates state and the host-only attempt cookie, then `303` to `<public URL>/dashboard/`, plain or with `?signin=failed`, `?link=done`, `failed` or `conflict`. |
 | `GET` | `/api/v1/session/authenticator` | any session | `{enabled, available}`. |
 | `POST` | `/api/v1/session/authenticator/setup` | any session | New authenticator key, shown once: `{secret, uri, setup_token}` (10 minutes). |
 | `POST` | `/api/v1/session/authenticator` | any session | Turn it on with `{password, setup_token, code}`; ends every session of the account. |

@@ -9,15 +9,18 @@ import (
 	"encoding/json"
 	"math/big"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/RCooLeR/kit/webauth/federation"
-	"github.com/RCooLeR/kit/webauth/oidcsso"
+	"github.com/rcooler/aegrail/hub/internal/bootstrap"
 )
 
 // mockIssuer serves OpenID Connect discovery, keys and a token endpoint on loopback, and signs ID
@@ -73,12 +76,13 @@ func (m *mockIssuer) serve(w http.ResponseWriter, r *http.Request) {
 		client, secret, basic := r.BasicAuth()
 		verifier := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
 		if !ok || !basic || client != mockClientID || secret != mockClientSecret ||
-			base64.RawURLEncoding.EncodeToString(verifier[:]) != claims["challenge"] {
+			base64.RawURLEncoding.EncodeToString(verifier[:]) != claims["challenge"] || r.PostFormValue("redirect_uri") != claims["redirect_uri"] {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant"})
 			return
 		}
 		delete(claims, "challenge")
+		delete(claims, "redirect_uri")
 		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "at", "token_type": "Bearer", "id_token": m.sign(claims)})
 	default:
 		http.NotFound(w, r)
@@ -103,7 +107,7 @@ func (m *mockIssuer) authorize(t *testing.T, location, subject string) string {
 	}
 	query := parsed.Query()
 	if query.Get("code_challenge_method") != "S256" || query.Get("client_id") != mockClientID || query.Get("scope") != "openid" ||
-		query.Get("redirect_uri") != "http://127.0.0.1:8787/api/v1/federation/callback" {
+		query.Get("redirect_uri") != "http://127.0.0.1:8787/auth/oauth/google/callback" {
 		t.Fatalf("authorization request = %q", location)
 	}
 	code := "code-" + query.Get("state")[:12]
@@ -111,7 +115,7 @@ func (m *mockIssuer) authorize(t *testing.T, location, subject string) string {
 	m.codes[code] = map[string]any{
 		"iss": m.server.URL, "aud": mockClientID, "azp": mockClientID, "sub": subject, "nonce": query.Get("nonce"),
 		"iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(5 * time.Minute).Unix(),
-		"email": "owner@example.test", "email_verified": true, "challenge": query.Get("code_challenge"),
+		"email": "owner@example.test", "email_verified": true, "challenge": query.Get("code_challenge"), "redirect_uri": query.Get("redirect_uri"),
 	}
 	m.mu.Unlock()
 	return "code=" + code + "&state=" + query.Get("state")
@@ -119,18 +123,25 @@ func (m *mockIssuer) authorize(t *testing.T, location, subject string) string {
 
 func newTestFederation(t *testing.T, issuer *mockIssuer) *federation.Flow {
 	t.Helper()
-	file := federation.File{Issuer: issuer.server.URL, ClientID: mockClientID, ClientSecret: mockClientSecret}
-	provider, err := oidcsso.NewLazyProvider(file.Config(federationPublicURL))
+	path := filepath.Join(t.TempDir(), "oidc.json")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "client-secret"), []byte(mockClientSecret), 0600); err != nil {
+		t.Fatal(err)
+	}
+	content, err := json.Marshal(map[string]string{"issuer": issuer.server.URL, "client_id": mockClientID, "client_secret_file": "client-secret"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	flow, err := federation.New(federation.Options{
-		Provider: provider, Attempts: federation.NewMemoryAttempts(0), PublicURL: federationPublicURL, CookieName: FederationCookie,
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	configured, err := bootstrap.NewFederation(bootstrap.Config{
+		Hub:           bootstrap.HubConfig{OIDCConfigFile: path},
+		Notifications: bootstrap.NotificationsConfig{PublicURL: federationPublicURL.String()},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return flow
+	return configured.Flow
 }
 
 // startFederation posts the start and returns the issuer address and the attempt cookie.
@@ -140,7 +151,7 @@ func (c *signInClient) startFederation(body map[string]any) (string, *http.Cooki
 	expect(c.t, response, http.StatusOK, "")
 	for _, cookie := range response.Result().Cookies() {
 		if cookie.Name == FederationCookie {
-			if !cookie.HttpOnly || cookie.Path != "/api/v1/federation" {
+			if !cookie.HttpOnly || cookie.Domain != "" || cookie.Path != "/api/v1/federation" {
 				c.t.Fatalf("attempt cookie = %+v", cookie)
 			}
 			return decodeField[string](response, "authorization_url"), cookie
@@ -150,12 +161,40 @@ func (c *signInClient) startFederation(body map[string]any) (string, *http.Cooki
 	return "", nil
 }
 
-// callback is the browser's top-level return from the issuer: the attempt cookie travels, the
-// Strict session cookie does not.
+// callback follows the public redirect with normal cookie-path matching. The attempt cookie
+// travels only on the completion hop; the Strict session cookie is omitted.
 func (c *signInClient) callback(query string, attempt *http.Cookie) (string, *http.Cookie) {
 	c.t.Helper()
-	request := httptest.NewRequest(http.MethodGet, federation.CallbackPath+"?"+query, nil)
-	request.AddCookie(attempt)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	jar.SetCookies(federationPublicURL.ResolveReference(&url.URL{Path: federation.StartPath}), []*http.Cookie{attempt})
+	publicCallback := federationPublicURL.ResolveReference(&url.URL{Path: bootstrap.GoogleCallbackPath, RawQuery: query})
+	request := httptest.NewRequest(http.MethodGet, publicCallback.String(), nil)
+	for _, cookie := range jar.Cookies(publicCallback) {
+		request.AddCookie(cookie)
+	}
+	if _, err := request.Cookie(FederationCookie); err == nil {
+		c.t.Fatal("attempt cookie escaped its federation path")
+	}
+	bridge := httptest.NewRecorder()
+	c.router.ServeHTTP(bridge, request)
+	if bridge.Code != http.StatusSeeOther || bridge.Header().Get("Location") != federation.CallbackPath+"?"+query ||
+		bridge.Header().Get("Cache-Control") != "no-store" || bridge.Header().Get("Referrer-Policy") != "no-referrer" {
+		c.t.Fatalf("public callback = %d %v", bridge.Code, bridge.Header())
+	}
+	completion, err := publicCallback.Parse(bridge.Header().Get("Location"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	request = httptest.NewRequest(http.MethodGet, completion.String(), nil)
+	for _, cookie := range jar.Cookies(completion) {
+		request.AddCookie(cookie)
+	}
+	if _, err := request.Cookie(FederationCookie); err != nil {
+		c.t.Fatal("attempt cookie missing on completion")
+	}
 	response := httptest.NewRecorder()
 	c.router.ServeHTTP(response, request)
 	if response.Code != http.StatusSeeOther {
@@ -267,5 +306,18 @@ func TestGoogleLinkNeedsTheStartingSession(t *testing.T) {
 	expect(t, owner.do(http.MethodDelete, "/api/v1/session", nil), http.StatusNoContent, "")
 	if landing, _ := owner.callback(issuer.authorize(t, location, "google-subject-1"), attempt); landing != "http://127.0.0.1:8787/dashboard/?link=failed" {
 		t.Fatalf("a link whose session ended landed on %q", landing)
+	}
+}
+
+func TestGooglePublicCallbackPreservesRawQueryAndFixedDestination(t *testing.T) {
+	router, _ := newSignInRouter(t, HubOptions{})
+	query := "code=a%2Bb%2Fc&state=one+two&state=other&redirect_uri=https%3A%2F%2Felsewhere.invalid%2F&next=%2F%2Fevil.invalid&error=access_denied"
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, bootstrap.GoogleCallbackPath+"?"+query, nil))
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != federation.CallbackPath+"?"+query {
+		t.Fatalf("callback = %d %q", response.Code, response.Header().Get("Location"))
+	}
+	if response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("Referrer-Policy") != "no-referrer" || len(response.Result().Cookies()) != 0 {
+		t.Fatalf("callback headers = %v", response.Header())
 	}
 }

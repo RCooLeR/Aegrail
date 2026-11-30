@@ -12,6 +12,7 @@ import (
 	"github.com/RCooLeR/kit/webauth"
 	"github.com/RCooLeR/kit/webauth/federation"
 	"github.com/go-chi/chi/v5"
+	"github.com/rcooler/aegrail/hub/internal/bootstrap"
 	"github.com/rcooler/aegrail/hub/internal/domain"
 	hubapp "github.com/rcooler/aegrail/hub/internal/hub"
 	"github.com/rs/zerolog"
@@ -65,6 +66,7 @@ func registerSignInRoutes(router chi.Router, hub *hubapp.Hub, options HubOptions
 	router.Post("/api/v1/setup", setupHandler(hub, options))
 	router.Get("/api/v1/federation", federationStatusHandler(options))
 	router.Post(federation.StartPath, federationStartHandler(hub, options))
+	router.Get(bootstrap.GoogleCallbackPath, googleCallbackHandler)
 	router.Get(federation.CallbackPath, federationCallbackHandler(hub, options))
 	router.Get("/api/v1/session/authenticator", authenticatorStatusHandler(hub, options))
 	router.Post("/api/v1/session/authenticator/setup", authenticatorSetupHandler(hub, options))
@@ -432,7 +434,19 @@ func federationStartHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFun
 	}
 }
 
-// federationCallbackHandler: GET /api/v1/federation/callback, where the issuer sends the browser
+// googleCallbackHandler returns to the kit's completion path so the browser sends its
+// host-only attempt cookie, which remains scoped to /api/v1/federation.
+func googleCallbackHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	location := federation.CallbackPath
+	if r.URL.RawQuery != "" {
+		location += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, location, http.StatusSeeOther)
+}
+
+// federationCallbackHandler: GET /api/v1/federation/callback, where the public callback sends the browser
 // back. Every answer redirects to the dashboard at the public URL with one of the shared query
 // values; none carries the issuer's code, tokens or errors.
 func federationCallbackHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
