@@ -1,9 +1,14 @@
-import { Activity, AlertTriangle, Bell, Building2, ListChecks, TerminalSquare, type LucideIcon } from "lucide-react";
+import { Card, IconBadge, type Tone } from "@rcooler/react-ui";
+import type { CSSProperties } from "react";
 import type { CompanyModel, InstanceModel } from "../../estate";
 import { buildSiteRows, companiesFromInstances, findingCountLabel } from "../model/viewModels";
 import type { DashboardStats } from "../types";
 import { formatRelative } from "../utils/time";
-import { EmptyState, StatusPill } from "../components/common";
+import { EmptyState, MetricCard, StatusPill } from "../components/common";
+import { UiIcon } from "../components/UiIcon";
+
+const statusTone: Record<string, Tone | undefined> = { critical: "bad", warning: "warn", healthy: "ok" };
+const siteColumns = { "--cols": "minmax(140px,2fr) 104px 52px 60px 52px" } as CSSProperties;
 
 export function OverviewPage({
   onCompany,
@@ -15,93 +20,105 @@ export function OverviewPage({
   visibleInstances: InstanceModel[];
 }) {
   const companies = [...companiesFromInstances(visibleInstances)].sort(compareCompaniesBySeverity);
-  const visibleCompanies = companies.slice(0, 6);
-  const showCompanyMenu = companies.length > 6;
-  const chips: Array<{ icon: LucideIcon; label: string; tone: string; value: number | string }> = [
-    { icon: AlertTriangle, label: "Critical", tone: "danger", value: findingCountLabel(stats.criticalIssues, stats.findingCountsExact) },
-    { icon: Bell, label: "High", tone: "warning", value: findingCountLabel(stats.highIssues, stats.findingCountsExact) },
-    { icon: Building2, label: "Affected companies", tone: "neutral", value: findingCountLabel(stats.affectedCompanies, stats.findingCountsExact) },
-    { icon: TerminalSquare, label: "Offline agents", tone: stats.offlineNodes > 0 ? "warning" : "ok", value: stats.offlineNodes },
-    { icon: ListChecks, label: "Coverage gaps", tone: stats.coverageProblems > 0 ? "warning" : "ok", value: stats.coverageProblems },
-    { icon: Activity, label: "Signals today", tone: "neutral", value: stats.signals }
-  ];
+  const shownCompanies = companies.slice(0, 6);
+  const moreCompanies = companies.slice(6);
+  const exact = stats.findingCountsExact;
 
   return (
-    <div className="overview-stack">
-      <section className="overview-chips" aria-label="Dashboard status">
-        {chips.map((chip) => {
-          const Icon = chip.icon;
-          return (
-            <div className={`overview-chip ${chip.tone}`} key={chip.label}>
-              <Icon size={16} />
-              <span>{chip.label}</span>
-              <strong>{chip.value}</strong>
-            </div>
-          );
-        })}
+    <>
+      <section className="g4" aria-label="Dashboard status">
+        <MetricCard label="Critical" value={findingCountLabel(stats.criticalIssues, exact)} note="open findings" tone={stats.criticalIssues > 0 ? "danger" : "ok"} />
+        <MetricCard label="High" value={findingCountLabel(stats.highIssues, exact)} note="open findings" tone={stats.highIssues > 0 ? "warning" : "ok"} />
+        <MetricCard label="Agents offline" value={stats.offlineNodes} note="nodes with an agent offline or stale" tone={stats.offlineNodes > 0 ? "warning" : undefined} />
+        <MetricCard label="Coverage gaps" value={stats.coverageProblems} note="collectors stale or failing" tone={stats.coverageProblems > 0 ? "warning" : undefined} />
       </section>
-      <div className={`overview-company-layout ${showCompanyMenu ? "with-menu" : ""}`}>
-        <section className="overview-company-grid" aria-label="Company summaries">
-          {visibleCompanies.map((company) => {
-            const activeAgents = company.instances.reduce((sum, instance) => sum + instance.activeAgentCount, 0);
-            const agentCount = company.instances.reduce((sum, instance) => sum + instance.agentCount, 0);
-            const sites = [...buildSiteRows(company.instances)].sort(compareSitesBySeverity).slice(0, 5);
+
+      <div className="hd">
+        <h2 className="h2">Companies</h2>
+        <span className="mu sm">
+          worst first · {findingCountLabel(stats.affectedCompanies, exact)} with open issues · {stats.signals} recent signals
+        </span>
+      </div>
+
+      {companies.length === 0 ? (
+        <Card><EmptyState title="No companies match the current filters" /></Card>
+      ) : (
+        <div className="g2">
+          {shownCompanies.map((company) => <CompanyCard company={company} key={company.companySlug} onCompany={onCompany} />)}
+        </div>
+      )}
+
+      {moreCompanies.length > 0 && (
+        <Card title="More companies" actions={<span className="mu sm">{moreCompanies.length} more</span>}>
+          {moreCompanies.map((company) => {
+            const tone = statusTone[company.status];
             return (
-              <button className={`overview-company-card ${company.status}`} key={company.companySlug} type="button" onClick={() => onCompany(company)}>
-                <header>
-                  <span className={`status-dot ${company.status}`} />
-                  <strong>{company.companyName}</strong>
-                  <StatusPill value={company.status} />
-                </header>
-                <p>{company.statusReason}</p>
-                <div className="overview-company-metrics">
-                  <span><b>{findingCountLabel(company.openFindings, company.findingCountsExact)}</b> open</span>
-                  <span><b>{findingCountLabel(company.criticalFindings, company.findingCountsExact)}</b> critical</span>
-                  <span><b>{company.siteCount}</b> sites</span>
-                  <span><b>{company.instances.length}</b> nodes</span>
-                  <span><b>{activeAgents}/{agentCount}</b> agents</span>
-                  <span><b>{formatRelative(company.lastSignalAt)}</b> last signal</span>
+              <button className="dr" key={company.companySlug} type="button" onClick={() => onCompany(company)}>
+                <IconBadge icon="building" {...(tone ? { tone } : {})} />
+                <div className="grow">
+                  <div className="b">{company.companyName}</div>
+                  <div className="mu sm">{company.siteCount} sites · {company.instances.length} nodes</div>
                 </div>
-                <div className="overview-site-list" aria-label={`${company.companyName} sites`}>
-                  <div className="overview-site-list-head">
-                    <span>Name</span>
-                    <span>Status</span>
-                    <span>Nodes</span>
-                    <span>Agents</span>
-                    <span>Issues</span>
-                  </div>
-                  {sites.map((site) => (
-                    <div className="overview-site-row" key={site.key}>
-                      <strong>{site.projectName}</strong>
-                      <StatusPill value={site.status} />
-                      <span>{site.instances.length}</span>
-                      <span>{site.agentActive}/{site.agentCount}</span>
-                      <span>{findingCountLabel(site.openIssues, site.findingCountsExact)}</span>
-                    </div>
-                  ))}
-                </div>
+                <StatusPill value={company.status} />
               </button>
             );
           })}
-          {companies.length === 0 && <EmptyState title="No companies match the current filters" />}
-        </section>
-        {showCompanyMenu && (
-          <aside className="overview-company-menu" aria-label="Companies">
-            <strong>Companies</strong>
-            {companies.map((company) => (
-              <button key={company.companySlug} type="button" onClick={() => onCompany(company)}>
-                <span className={`status-dot ${company.status}`} />
-                <span>
-                  <b>{company.companyName}</b>
-                  <small>{company.siteCount} sites / {company.instances.length} nodes</small>
-                </span>
-                <StatusPill value={company.status} />
-              </button>
-            ))}
-          </aside>
-        )}
+        </Card>
+      )}
+    </>
+  );
+}
+
+function CompanyCard({ company, onCompany }: { company: CompanyModel; onCompany: (company: CompanyModel) => void }) {
+  const activeAgents = company.instances.reduce((sum, instance) => sum + instance.activeAgentCount, 0);
+  const agentCount = company.instances.reduce((sum, instance) => sum + instance.agentCount, 0);
+  const sites = [...buildSiteRows(company.instances)].sort(compareSitesBySeverity).slice(0, 5);
+  const tone = statusTone[company.status];
+  return (
+    <section className="card stack" style={{ gap: 12 }}>
+      <div className="hd" style={{ flexWrap: "nowrap" }}>
+        <IconBadge icon="building" {...(tone ? { tone } : {})} />
+        <div className="grow" style={{ minWidth: 0 }}>
+          <h2 className="h2 ell">
+            <button className="link-cell" type="button" onClick={() => onCompany(company)}>{company.companyName}</button>
+          </h2>
+          <div className="mu sm ell">{company.statusReason}</div>
+        </div>
+        <StatusPill value={company.status} icon={company.status === "critical" ? "warning" : company.status === "healthy" ? "check" : undefined} />
       </div>
-    </div>
+      <div className="metrics mu sm">
+        <span><b>{findingCountLabel(company.openFindings, company.findingCountsExact)}</b> open</span>
+        <span><b>{findingCountLabel(company.criticalFindings, company.findingCountsExact)}</b> critical</span>
+        <span><b>{company.siteCount}</b> sites</span>
+        <span><b>{company.instances.length}</b> nodes</span>
+        <span><b>{activeAgents}/{agentCount}</b> agents</span>
+        <span>last signal <b>{formatRelative(company.lastSignalAt)}</b></span>
+      </div>
+      <div className="scroll" role="table" aria-label={`${company.companyName} sites`}>
+        <div className="tr f th" role="row" style={siteColumns}>
+          <span role="columnheader">Site</span>
+          <span role="columnheader">Status</span>
+          <span role="columnheader" className="ar">Nodes</span>
+          <span role="columnheader" className="ar">Agents</span>
+          <span role="columnheader" className="ar">Issues</span>
+        </div>
+        {sites.map((site) => (
+          <div className="tr" role="row" style={siteColumns} key={site.key}>
+            <span role="cell" className="ell b">{site.projectName}</span>
+            <span role="cell"><StatusPill value={site.status} /></span>
+            <span role="cell" className="ar num">{site.instances.length}</span>
+            <span role="cell" className="ar num">{site.agentActive}/{site.agentCount}</span>
+            <span role="cell" className="ar num">{findingCountLabel(site.openIssues, site.findingCountsExact)}</span>
+          </div>
+        ))}
+      </div>
+      <div className="hd">
+        <button className="btn gh sp" type="button" onClick={() => onCompany(company)}>
+          Show nodes
+          <UiIcon name="chevron-right" />
+        </button>
+      </div>
+    </section>
   );
 }
 

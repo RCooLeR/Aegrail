@@ -11,13 +11,10 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
-    "check:marketing-vendor": "node scripts/sync-marketing-vendor.mjs",
-    "sync:marketing-vendor": "node scripts/sync-marketing-vendor.mjs --write",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "bootstrap": "^5.3.9",
-    "lucide-react": "1.77.0",
+    "@rcooler/react-ui": "0.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-is": "^19.3.1",

@@ -1,21 +1,4 @@
-import {
-  Bell,
-  Building2,
-  Copy,
-  DatabaseZap,
-  Filter,
-  KeyRound,
-  Loader2,
-  MonitorCog,
-  QrCode,
-  Save,
-  ShieldCheck,
-  ShieldOff,
-  SlidersHorizontal,
-  UserCircle,
-  UserPlus,
-  Users
-} from "lucide-react";
+import { Button, Field, Select, Tabs, TextArea } from "@rcooler/react-ui";
 import { type FormEvent, useEffect, useState } from "react";
 import {
   createInventoryCompany,
@@ -47,6 +30,7 @@ import { formatDate, formatRelative } from "../utils/time";
 import { upsertUser } from "../utils/users";
 import { EmptyState, InlineAlert, InlineSuccess, LoadingBlock, MiniBlock, Panel, ResponsiveTable, StatusPill, TextInput } from "../components/common";
 import { InventorySummary } from "../components/summary";
+import { Spinner, UiIcon } from "../components/UiIcon";
 
 type SettingsTab = "profile" | "scope" | "triage" | "companies" | "sites" | "nodes" | "users" | "inventory";
 
@@ -104,61 +88,59 @@ export function SettingsPage({
   const [activeTab, setActiveTab] = useState<SettingsTab>("profile");
 
   return (
-    <div className="page-stack">
-      <nav className="detail-tabs" aria-label="Settings tabs">
-        {tabs.map((tab) => (
-          <button
-            className={activeTab === tab.key ? "active" : ""}
-            key={tab.key}
-            type="button"
-            onClick={() => setActiveTab(tab.key)}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </nav>
+    <div className="stack">
+      <Tabs
+        label="Settings"
+        items={tabs.map((tab) => ({ key: tab.key, label: tab.label, current: activeTab === tab.key, onSelect: () => setActiveTab(tab.key) }))}
+      />
 
       {activeTab === "profile" && <ProfileSettings scope={scope} user={user} />}
       {activeTab === "scope" && (
-        <Panel title="Hub scope" icon={Filter}>
-          <form className="form-stack" onSubmit={onScopeSubmit}>
+        <Panel title="Hub scope">
+          <form className="form" onSubmit={onScopeSubmit}>
             <TextInput label="Hub base URL" value={draftScope.baseUrl} placeholder="Relative to current origin" onChange={(baseUrl) => onScopeChange({ ...draftScope, baseUrl })} />
             <TextInput label="Company slug" value={draftScope.org} onChange={(org) => onScopeChange({ ...draftScope, org })} />
             <TextInput label="Site slug" value={draftScope.project} onChange={(project) => onScopeChange({ ...draftScope, project })} />
             <TextInput label="Environment" value={draftScope.environment} onChange={(environment) => onScopeChange({ ...draftScope, environment })} />
             <TextInput label="App" value={draftScope.app} onChange={(app) => onScopeChange({ ...draftScope, app })} />
-            <div className="button-row">
-              <button className="primary-button" type="submit" disabled={loading}>{loading ? <Loader2 size={15} className="spin" /> : <Save size={15} />} Save</button>
-              <button className="ghost-button" type="button" onClick={() => onScopeChange(defaultScope)}>Reset</button>
+            <div className="actions-row">
+              <button className="btn pri" type="submit" disabled={loading}>{loading ? <Spinner /> : <UiIcon name="save" />} Save</button>
+              <button className="btn" type="button" onClick={() => onScopeChange(defaultScope)}>Reset</button>
             </div>
           </form>
         </Panel>
       )}
       {activeTab === "triage" && (
-        <Panel title="Triage defaults" icon={SlidersHorizontal}>
-          <div className="form-stack">
+        <Panel title="Triage defaults">
+          <div className="form">
             <TextInput label="Actor" value={actionState.actor} onChange={(actor) => onActionChange({ ...actionState, actor })} />
-            <label>
-              LLM model
-              <select value={actionState.model} onChange={(event) => onActionChange({ ...actionState, model: event.target.value })}>
-                <option value={autoModelValue}>Auto ranked installed model</option>
-                {modelPresets.map((preset) => (
-                  <option key={preset.value} value={preset.value}>
-                    {preset.rank}. {preset.label} ({preset.size})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="model-preset-list">
-              {modelPresets.map((preset) => (
-                <div className="model-preset-row" key={preset.value}>
-                  <strong>{preset.rank}. {preset.label}</strong>
-                  <small>{preset.size} / {preset.bestUse}</small>
+            <Field label="LLM model" hint="The Hub's local Ollama model; reports are advisory.">
+              {(control) => (
+                <Select {...control} value={actionState.model} onChange={(event) => onActionChange({ ...actionState, model: event.target.value })}>
+                  <option value={autoModelValue}>Auto ranked installed model</option>
+                  {modelPresets.map((preset) => (
+                    <option key={preset.value} value={preset.value}>
+                      {preset.rank}. {preset.label} ({preset.size})
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+            <div>
+              {modelPresets.map((preset, index) => (
+                <div className={`row${index === 0 ? " f" : ""}`} key={preset.value}>
+                  <span className="stn ol">{preset.rank}</span>
+                  <div className="grow">
+                    <div className="b">{preset.label}</div>
+                    <div className="mu sm">{preset.size} · {preset.bestUse}</div>
+                  </div>
                 </div>
               ))}
             </div>
             <TextInput label="Reason" value={actionState.reason} onChange={(reason) => onActionChange({ ...actionState, reason })} />
-            <label>Note<textarea rows={4} value={actionState.note} onChange={(event) => onActionChange({ ...actionState, note: event.target.value })} /></label>
+            <Field label="Note">
+              {(control) => <TextArea {...control} rows={4} value={actionState.note} onChange={(event) => onActionChange({ ...actionState, note: event.target.value })} />}
+            </Field>
           </div>
         </Panel>
       )}
@@ -167,7 +149,7 @@ export function SettingsPage({
       {activeTab === "nodes" && <NodesSettings instances={allInstances} inventory={inventory} onRefresh={onRefresh} scope={scope} />}
       {activeTab === "users" && <UserAccessManager currentUser={user} scope={scope} />}
       {activeTab === "inventory" && (
-        <Panel title="Inventory" icon={DatabaseZap}>
+        <Panel title="Inventory">
           <InventorySummary organizations={inventory} />
           <InventoryTree organizations={inventory} />
         </Panel>
@@ -178,21 +160,25 @@ export function SettingsPage({
 
 function ProfileSettings({ scope, user }: { scope: ApiScope; user?: HubUser }) {
   return (
-    <div className="page-stack">
-      <Panel title="Profile" icon={UserCircle}>
+    <div className="g2">
+      <Panel title="Profile" action={user ? <StatusPill value={user.access_level} tone="accent" icon="key" /> : undefined}>
         {user ? (
-          <div className="settings-summary-grid">
+          <div className="facts">
             <MiniBlock label="User" value={user.display_name || user.email} />
             <MiniBlock label="Email" value={user.email} />
-            <MiniBlock label="Access" value={user.access_level} />
             <MiniBlock label="Status" value={user.status} />
-            <MiniBlock label="2FA" value={user.two_factor_enabled ? "enabled" : user.two_factor_pending ? "pending" : user.two_factor_required ? "required" : "optional"} />
+            <MiniBlock
+              label="Two-factor sign-in"
+              value={user.two_factor_enabled
+                ? <StatusPill value="On" tone="healthy" icon="check" />
+                : <StatusPill value={user.two_factor_pending ? "Pending" : user.two_factor_required ? "Required" : "Off"} tone="warning" />}
+            />
             <MiniBlock label="Last sign-in" value={user.last_login_at ? formatRelative(user.last_login_at) : "never"} />
           </div>
         ) : (
           <EmptyState title="No signed-in user loaded" />
         )}
-        <p className="muted-line">Current dashboard scope: {scope.org} / {scope.project} / {scope.environment} / {scope.app || "all apps"}</p>
+        <p className="note">Current dashboard scope: {scope.org} · {scope.project} · {scope.environment} · {scope.app || "all apps"}</p>
       </Panel>
       <PushNotificationSettings scope={scope} />
     </div>
@@ -291,24 +277,24 @@ function PushNotificationSettings({ scope }: { scope: ApiScope }) {
 
   const disabledReason = pushDisabledReason(config, supported, permission);
   return (
-    <Panel title="Push notifications" icon={Bell}>
+    <Panel title="Push notifications">
       {error && <InlineAlert message={error} />}
       {message && <InlineSuccess message={message} />}
       {loading ? <LoadingBlock /> : (
-        <div className="notification-settings">
-          <div className="settings-summary-grid">
+        <div className="stack">
+          <div className="facts">
             <MiniBlock label="Hub push" value={config?.enabled ? "configured" : "disabled"} />
             <MiniBlock label="Browser" value={supported ? "supported" : "unsupported"} />
             <MiniBlock label="Permission" value={permission} />
             <MiniBlock label="This browser" value={subscribed ? "subscribed" : "not subscribed"} />
           </div>
-          {disabledReason && <p className="muted-line">{disabledReason}</p>}
-          <div className="button-row">
-            <button className="primary-button" type="button" disabled={saving || Boolean(disabledReason) || subscribed} onClick={() => void enablePush()}>
-              {saving ? <Loader2 size={15} className="spin" /> : <Bell size={15} />}
+          {disabledReason && <p className="note">{disabledReason}</p>}
+          <div className="actions-row">
+            <button className="btn pri" type="button" disabled={saving || Boolean(disabledReason) || subscribed} onClick={() => void enablePush()}>
+              {saving ? <Spinner /> : <UiIcon name="bell" />}
               Enable
             </button>
-            <button className="ghost-button" type="button" disabled={saving || !subscribed} onClick={() => void disablePush()}>
+            <button className="btn" type="button" disabled={saving || !subscribed} onClick={() => void disablePush()}>
               Disable
             </button>
           </div>
@@ -360,7 +346,7 @@ function urlBase64ToUint8Array(value: string) {
 
 function CompaniesSettings({ instances, inventory, onRefresh, scope }: { instances: InstanceModel[]; inventory: InventoryOrganization[]; onRefresh: () => void; scope: ApiScope }) {
   return (
-    <div className="page-stack">
+    <div className="stack">
       <CompanyProvisioner onRefresh={onRefresh} scope={scope} />
       <CompaniesOverview instances={instances} inventory={inventory} onRefresh={onRefresh} scope={scope} />
     </div>
@@ -369,7 +355,7 @@ function CompaniesSettings({ instances, inventory, onRefresh, scope }: { instanc
 
 function SitesSettings({ inventory, onRefresh, scope, sites }: { inventory: InventoryOrganization[]; onRefresh: () => void; scope: ApiScope; sites: SiteRow[] }) {
   return (
-    <div className="page-stack">
+    <div className="stack">
       <SiteProvisioner onRefresh={onRefresh} scope={scope} />
       <SitesOverview inventory={inventory} onRefresh={onRefresh} scope={scope} sites={sites} />
     </div>
@@ -378,7 +364,7 @@ function SitesSettings({ inventory, onRefresh, scope, sites }: { inventory: Inve
 
 function NodesSettings({ instances, inventory, onRefresh, scope }: { instances: InstanceModel[]; inventory: InventoryOrganization[]; onRefresh: () => void; scope: ApiScope }) {
   return (
-    <div className="page-stack">
+    <div className="stack">
       <NodeProvisioner onRefresh={onRefresh} scope={scope} />
       <NodesInventoryEditor inventory={inventory} onRefresh={onRefresh} scope={scope} />
       <NodesOverview instances={instances} />
@@ -410,13 +396,13 @@ function CompanyProvisioner({ onRefresh, scope }: { onRefresh: () => void; scope
   }
 
   return (
-    <Panel title="Create company" icon={Building2}>
+    <Panel title="Create company">
       {error && <InlineAlert message={error} />}
       {message && <InlineSuccess message={message} />}
-      <form className="form-grid compact" onSubmit={submit}>
+      <form className="form-grid" onSubmit={submit}>
         <TextInput label="Company slug" value={form.slug} onChange={(slug) => setForm((current) => ({ ...current, slug }))} />
         <TextInput label="Display name" value={form.name} onChange={(name) => setForm((current) => ({ ...current, name }))} />
-        <button className="primary-button" type="submit" disabled={saving}>{saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />} Create</button>
+        <button className="btn pri" type="submit" disabled={saving}>{saving ? <Spinner /> : <UiIcon name="save" />} Create</button>
       </form>
     </Panel>
   );
@@ -454,20 +440,20 @@ function SiteProvisioner({ onRefresh, scope }: { onRefresh: () => void; scope: A
   }
 
   return (
-    <Panel title="Create site" icon={Building2}>
+    <Panel title="Create site">
       {error && <InlineAlert message={error} />}
       {message && <InlineSuccess message={message} />}
-      <form className="form-grid compact" onSubmit={submit}>
+      <form className="form-grid" onSubmit={submit}>
         <TextInput label="Company slug" value={form.org} onChange={(org) => setForm((current) => ({ ...current, org }))} />
         <TextInput label="Site slug" value={form.project} onChange={(project) => setForm((current) => ({ ...current, project }))} />
         <TextInput label="Site name" value={form.project_name} onChange={(project_name) => setForm((current) => ({ ...current, project_name }))} />
         <TextInput label="Environment" value={form.environment} onChange={(environment) => setForm((current) => ({ ...current, environment }))} />
         <TextInput label="App slug" value={form.app} onChange={(app) => setForm((current) => ({ ...current, app }))} />
-        <label>Kind<select value={form.kind} onChange={(event) => setForm((current) => ({ ...current, kind: event.target.value }))}>
+        <label>Kind<select className="in" value={form.kind} onChange={(event) => setForm((current) => ({ ...current, kind: event.target.value }))}>
           {appKindOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select></label>
         <TextInput label="Service" value={form.service} onChange={(service) => setForm((current) => ({ ...current, service }))} />
-        <button className="primary-button" type="submit" disabled={saving}>{saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />} Create</button>
+        <button className="btn pri" type="submit" disabled={saving}>{saving ? <Spinner /> : <UiIcon name="save" />} Create</button>
       </form>
     </Panel>
   );
@@ -518,9 +504,9 @@ function NodeProvisioner({ onRefresh, scope }: { onRefresh: () => void; scope: A
   }
 
   return (
-    <Panel title="Create node" icon={MonitorCog}>
+    <Panel title="Create node">
       {error && <InlineAlert message={error} />}
-      <form className="form-grid compact" onSubmit={submit}>
+      <form className="form-grid" onSubmit={submit}>
         <TextInput label="Company slug" value={form.org} onChange={(org) => setForm((current) => ({ ...current, org }))} />
         <TextInput label="Site slug" value={form.project} onChange={(project) => setForm((current) => ({ ...current, project }))} />
         <TextInput label="Environment" value={form.environment} onChange={(environment) => setForm((current) => ({ ...current, environment }))} />
@@ -532,20 +518,20 @@ function NodeProvisioner({ onRefresh, scope }: { onRefresh: () => void; scope: A
         <TextInput label="Queue dir" value={form.queue_dir} onChange={(queue_dir) => setForm((current) => ({ ...current, queue_dir }))} />
         <TextInput label="State dir" value={form.state_dir} onChange={(state_dir) => setForm((current) => ({ ...current, state_dir }))} />
         <TextInput label="Interval" value={form.interval} onChange={(interval) => setForm((current) => ({ ...current, interval }))} />
-        <button className="primary-button" type="submit" disabled={saving}>{saving ? <Loader2 size={15} className="spin" /> : <KeyRound size={15} />} Create & generate config</button>
+        <button className="btn pri" type="submit" disabled={saving}>{saving ? <Spinner /> : <UiIcon name="key" />} Create & generate config</button>
       </form>
       {provisioning && (
-        <div className="provisioning-box">
-          <div className="settings-summary-grid">
+        <div className="stack">
+          <div className="facts">
             <MiniBlock label="Node ID" value={provisioning.node_id} />
             <MiniBlock label="Protocol" value={provisioning.agent.wire_protocol || "aegrail-wire-v1"} />
             <MiniBlock label="Fingerprint" value={provisioning.agent.fingerprint} />
           </div>
-          <div className="button-row">
-            <button className="ghost-button" type="button" onClick={copyConfig}><Copy size={15} /> Copy config</button>
+          <div className="actions-row">
+            <button className="btn" type="button" onClick={copyConfig}><UiIcon name="copy" /> Copy config</button>
             {copied && <InlineSuccess message="Config copied." />}
           </div>
-          <pre className="config-sample">{provisioning.sample_config}</pre>
+          <pre className="code scrolling">{provisioning.sample_config}</pre>
         </div>
       )}
     </Panel>
@@ -571,7 +557,7 @@ function CompaniesOverview({ instances, inventory, onRefresh, scope }: { instanc
   });
 
   return (
-    <Panel title="Companies" icon={Building2}>
+    <Panel title="Companies">
       <ResponsiveTable>
         <thead>
           <tr>
@@ -638,7 +624,7 @@ function EditableCompanyRow({
   return (
     <tr>
       <td>
-        <div className="table-edit-stack">
+        <div className="edit-stack">
           <TextInput label="Display name" value={form.name} onChange={(name) => setForm((current) => ({ ...current, name }))} />
           <TextInput label="Slug" value={form.slug} onChange={(slug) => setForm((current) => ({ ...current, slug }))} />
           {error && <InlineAlert message={error} />}
@@ -650,10 +636,10 @@ function EditableCompanyRow({
       <td>{row.activeAgents}/{row.agents}</td>
       <td>{row.issues}</td>
       <td>
-        <div className="inline-row-actions">
+        <div className="cell-actions">
           <small>{formatRelative(row.organization.updated_at)}</small>
-          <button className="ghost-button compact" type="button" disabled={saving} onClick={() => void save()}>
-            {saving ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
+          <button className="btn" type="button" disabled={saving} onClick={() => void save()}>
+            {saving ? <Spinner /> : <UiIcon name="save" />}
             Save
           </button>
         </div>
@@ -678,7 +664,7 @@ function SitesOverview({ inventory, onRefresh, scope, sites }: { inventory: Inve
   );
 
   return (
-    <Panel title="Sites" icon={Building2}>
+    <Panel title="Sites">
       <ResponsiveTable>
         <thead>
           <tr>
@@ -772,29 +758,29 @@ function EditableSiteRow({
       <td>
         <strong>{row.organization.name}</strong>
         <small>{row.organization.slug}</small>
-        <div className="table-edit-stack">
+        <div className="edit-stack">
           <TextInput label="Site name" value={projectForm.name} onChange={(name) => setProjectForm((current) => ({ ...current, name }))} />
           <TextInput label="Site slug" value={projectForm.slug} onChange={(slug) => setProjectForm((current) => ({ ...current, slug }))} />
         </div>
       </td>
       <td>
-        <div className="table-edit-stack">
+        <div className="edit-stack">
           <TextInput label="Environment name" value={environmentForm.name} onChange={(name) => setEnvironmentForm((current) => ({ ...current, name }))} />
           <TextInput label="Environment slug" value={environmentForm.slug} onChange={(slug) => setEnvironmentForm((current) => ({ ...current, slug }))} />
         </div>
       </td>
       <td>
-        <div className="table-edit-stack">
+        <div className="edit-stack">
           <TextInput label="App name" value={appForm.name} onChange={(name) => setAppForm((current) => ({ ...current, name }))} />
           <TextInput label="App slug" value={appForm.slug} onChange={(slug) => setAppForm((current) => ({ ...current, slug }))} />
-          <label>Kind<select value={appForm.kind} onChange={(event) => setAppForm((current) => ({ ...current, kind: event.target.value }))}>
+          <label>Kind<select className="in" value={appForm.kind} onChange={(event) => setAppForm((current) => ({ ...current, kind: event.target.value }))}>
             {appKindOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select></label>
         </div>
       </td>
       <td>
         {firstService ? (
-          <div className="table-edit-stack">
+          <div className="edit-stack">
             <TextInput label="Service name" value={serviceForm.name} onChange={(name) => setServiceForm((current) => ({ ...current, name }))} />
             <TextInput label="Service slug" value={serviceForm.slug} onChange={(slug) => setServiceForm((current) => ({ ...current, slug }))} />
             <TextInput label="Role" value={serviceForm.role} onChange={(role) => setServiceForm((current) => ({ ...current, role }))} />
@@ -816,8 +802,8 @@ function EditableSiteRow({
         {error && <InlineAlert message={error} />}
       </td>
       <td>
-        <button className="ghost-button compact" type="button" disabled={saving} onClick={() => void save()}>
-          {saving ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
+        <button className="btn" type="button" disabled={saving} onClick={() => void save()}>
+          {saving ? <Spinner /> : <UiIcon name="save" />}
           Save
         </button>
       </td>
@@ -840,7 +826,7 @@ function NodesInventoryEditor({ inventory, onRefresh, scope }: { inventory: Inve
   );
 
   return (
-    <Panel title="Editable nodes" icon={MonitorCog}>
+    <Panel title="Editable nodes">
       <ResponsiveTable>
         <thead>
           <tr>
@@ -929,7 +915,7 @@ function EditableNodeRow({
         <small>{row.project.name} / {row.environment.slug}</small>
       </td>
       <td>
-        <div className="table-edit-stack">
+        <div className="edit-stack">
           <TextInput label="Node slug" value={hostForm.slug} onChange={(slug) => setHostForm((current) => ({ ...current, slug }))} />
           <TextInput label="Hostname" value={hostForm.hostname} onChange={(hostname) => setHostForm((current) => ({ ...current, hostname }))} />
           <TextInput label="Region" value={hostForm.region} onChange={(region) => setHostForm((current) => ({ ...current, region }))} />
@@ -938,7 +924,7 @@ function EditableNodeRow({
       </td>
       <td>
         {firstAgent ? (
-          <div className="table-edit-stack">
+          <div className="edit-stack">
             <TextInput label="Node ID" value={agentForm.agent_id} onChange={(agent_id) => setAgentForm((current) => ({ ...current, agent_id }))} />
             <TextInput label="Version" value={agentForm.version} onChange={(version) => setAgentForm((current) => ({ ...current, version }))} />
             <small>{firstAgent.fingerprint}</small>
@@ -949,10 +935,10 @@ function EditableNodeRow({
       </td>
       <td><small>{formatRelative(row.host.updated_at)}</small></td>
       <td>
-        <div className="inline-row-actions">
+        <div className="cell-actions">
           {error && <InlineAlert message={error} />}
-          <button className="ghost-button compact" type="button" disabled={saving} onClick={() => void save()}>
-            {saving ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
+          <button className="btn" type="button" disabled={saving} onClick={() => void save()}>
+            {saving ? <Spinner /> : <UiIcon name="save" />}
             Save
           </button>
         </div>
@@ -963,7 +949,7 @@ function EditableNodeRow({
 
 function NodesOverview({ instances }: { instances: InstanceModel[] }) {
   return (
-    <Panel title="Nodes" icon={MonitorCog}>
+    <Panel title="Nodes">
       <ResponsiveTable>
         <thead>
           <tr>
@@ -1149,28 +1135,28 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
   }
 
   if (!canManage) {
-    return <Panel title="Users" icon={Users}><EmptyState title="Admin access required" /></Panel>;
+    return <Panel title="Users"><EmptyState title="Admin access required" /></Panel>;
   }
 
   return (
-    <div className="page-stack">
-      <Panel title="Add user" icon={UserPlus}>
-        <form className="user-form" onSubmit={submit}>
+    <div className="stack">
+      <Panel title="Add user">
+        <form className="form-grid" onSubmit={submit}>
           <TextInput label="Email" value={form.email} onChange={(email) => setForm((current) => ({ ...current, email }))} />
           <TextInput label="Name" value={form.display_name} onChange={(display_name) => setForm((current) => ({ ...current, display_name }))} />
-          <label>Password<input minLength={12} required type="password" value={form.password} onChange={(event) => setForm((current) => ({ ...current, password: event.target.value }))} /></label>
-          <label>Access<select value={form.access_level} onChange={(event) => setForm((current) => ({ ...current, access_level: event.target.value }))}>
+          <label>Password<input className="in" minLength={12} required type="password" value={form.password} onChange={(event) => setForm((current) => ({ ...current, password: event.target.value }))} /></label>
+          <label>Access<select className="in" value={form.access_level} onChange={(event) => setForm((current) => ({ ...current, access_level: event.target.value }))}>
             <option value="owner">Owner</option>
             <option value="admin">Admin</option>
             <option value="operator">Operator</option>
             <option value="viewer">Viewer</option>
           </select></label>
-          <label className="check-row"><input checked readOnly type="checkbox" />Require 2FA</label>
-          <button className="primary-button" type="submit" disabled={savingID === "new"}>{savingID === "new" ? <Loader2 size={15} className="spin" /> : <UserPlus size={15} />} Add</button>
+          <label className="ck"><input checked readOnly type="checkbox" />Require 2FA</label>
+          <button className="btn pri" type="submit" disabled={savingID === "new"}>{savingID === "new" ? <Spinner /> : <UiIcon name="plus" />} Add</button>
         </form>
       </Panel>
 
-      <Panel title="Users" icon={ShieldCheck}>
+      <Panel title="Users">
         {error && <InlineAlert message={error} />}
         {verifyMessage && <InlineSuccess message={verifyMessage} />}
         {loading ? <LoadingBlock /> : (
@@ -1182,13 +1168,13 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
               {users.map((user) => (
                 <tr key={user.id}>
                   <td><strong>{user.display_name || user.email}</strong><small>{user.email}</small></td>
-                  <td><select value={user.access_level} onChange={(event) => void saveUser(user, { access_level: event.target.value })}>
+                  <td><select className="in" value={user.access_level} onChange={(event) => void saveUser(user, { access_level: event.target.value })}>
                     <option value="owner">Owner</option>
                     <option value="admin">Admin</option>
                     <option value="operator">Operator</option>
                     <option value="viewer">Viewer</option>
                   </select></td>
-                  <td><select value={user.status} onChange={(event) => void saveUser(user, { status: event.target.value })}>
+                  <td><select className="in" value={user.status} onChange={(event) => void saveUser(user, { status: event.target.value })}>
                     <option value="active">Active</option>
                     <option value="invited">Invited</option>
                     <option value="disabled">Disabled</option>
@@ -1206,24 +1192,24 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
                   </td>
                   <td><small>{user.last_login_at ? formatDate(user.last_login_at) : "never"}</small></td>
                   <td>
-                    <div className="inline-row-actions">
+                    <div className="cell-actions">
                       <button
-                        className="ghost-button compact"
+                        className="btn"
                         type="button"
                         disabled={savingID === user.id}
                         onClick={() => void startEnroll(user)}
                       >
-                        <QrCode size={14} />
+                        <UiIcon name="key" />
                         {user.two_factor_enabled ? "Re-enroll" : "Enroll"}
                       </button>
                       {(user.two_factor_enabled || user.two_factor_pending) && (
                         <button
-                          className="ghost-button compact"
+                          className="btn"
                           type="button"
                           disabled={savingID === user.id}
                           onClick={() => void disableEnroll(user)}
                         >
-                          <ShieldOff size={14} />
+                          <UiIcon name="close" />
                           Disable
                         </button>
                       )}
@@ -1238,7 +1224,7 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
           </ResponsiveTable>
         )}
         {enrollment && (
-          <div className="totp-box">
+          <div className="totp">
             <strong>{enrollment.user.email}</strong>
             <p>Scan the QR code in an authenticator app, then enter the 6-digit code to activate 2FA.</p>
             <img src={enrollment.enrollment.qr_code_data_url} alt="2FA QR code" />
@@ -1247,20 +1233,20 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
               <code>{enrollment.enrollment.secret}</code>
               <small>{enrollment.enrollment.otpauth_url}</small>
             </details>
-            <div className="totp-verify">
+            <div className="form-grid">
               <TextInput label="Verification code" value={verifyCode} onChange={setVerifyCode} placeholder="123456" />
-              <div className="button-row">
+              <div className="actions-row">
                 <button
-                  className="primary-button"
+                  className="btn pri"
                   type="button"
                   disabled={savingID !== "" || verifyCode.trim().length < 6}
                   onClick={() => void finishEnroll()}
                 >
-                  {savingID !== "" ? <Loader2 size={15} className="spin" /> : <ShieldCheck size={15} />}
+                  {savingID !== "" ? <Spinner /> : <UiIcon name="shield" />}
                   Verify and activate
                 </button>
                 <button
-                  className="ghost-button"
+                  className="btn"
                   type="button"
                   onClick={() => { setEnrollment(null); setVerifyCode(""); }}
                 >

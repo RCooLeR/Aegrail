@@ -155,10 +155,6 @@ jobs:
         working-directory: dashboard
         run: npm ci
 
-      - name: Verify vendored marketing assets
-        working-directory: dashboard
-        run: npm run check:marketing-vendor
-
       - name: Build
         working-directory: dashboard
         run: npm run build

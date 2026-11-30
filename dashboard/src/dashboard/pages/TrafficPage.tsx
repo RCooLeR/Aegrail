@@ -1,4 +1,4 @@
-import { Activity, AlertTriangle, Bot, Globe, Network, Users } from "lucide-react";
+import { Chip, Progress } from "@rcooler/react-ui";
 import { useMemo, useState } from "react";
 import { Area, AreaChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
 import type { InstanceModel } from "../../estate";
@@ -13,6 +13,7 @@ import { formatRelative } from "../utils/time";
 import { formatBytes, TrafficIPDetailPanel, TrafficUserAgentDetailPanel } from "../components/TrafficDetailPanel";
 import { TrafficTimeframeSelect } from "../components/TrafficTimeframeSelect";
 import { EmptyState, InlineAlert, LoadingBlock, MetricCard, Panel, ResponsiveTable, StatusPill } from "../components/common";
+import { UiIcon } from "../components/UiIcon";
 import { trafficTimeframeLabel } from "../utils/trafficTimeframes";
 
 type SelectedIP = { instance: InstanceModel; row: AggregatedTrafficIP };
@@ -95,151 +96,167 @@ export function TrafficPage({
     onCloseUserAgent();
   }
 
-  const hasDetail = Boolean(selectedIP || selectedUserAgent);
+  const approx = traffic.ranking_counts_approximate ? " (approx.)" : "";
   return (
-    <div className={`traffic-page-layout ${hasDetail ? "with-detail" : ""}`}>
-      <div className="page-stack traffic-main-column">
-        <TrafficTimeframeSelect loading={loading} onChange={onTimeframe} value={timeframe} />
-        {error && <InlineAlert message={error} />}
-        {loading && data.length === 0 && <LoadingBlock title={`Loading traffic from the ${trafficTimeframeLabel(timeframe).toLowerCase()}`} />}
-        <section className="summary-grid traffic-summary" aria-label="Traffic summary">
-          <MetricCard icon={Activity} label="Requests" value={formatCount(traffic.total_requests)} />
-          <MetricCard icon={Users} label={traffic.unique_ips_approximate ? "IPs represented" : "Unique IPs"} value={formatCount(traffic.unique_ips_approximate ? traffic.represented_ips : traffic.reported_unique_ips)} />
-          <MetricCard icon={Bot} label="Bot requests" value={formatCount(traffic.bot_requests)} tone={traffic.bot_requests ? "warning" : "neutral"} />
-          <MetricCard icon={AlertTriangle} label="Error requests" value={formatCount(traffic.error_requests)} tone={traffic.error_requests ? "danger" : "ok"} />
-          <MetricCard icon={Network} label="Transferred" value={formatBytes(traffic.total_bytes)} />
-          <MetricCard icon={Globe} label="App scopes" value={formatCount(traffic.scope_count)} />
-        </section>
-        {traffic.unique_ips_approximate && (
-          <p className="traffic-aggregation-note">
-            IPs represented is the union of the scoped top-IP lists, not a sum of per-app unique counts. The complete estate-wide unique-IP total may be higher.
-          </p>
-        )}
-        {data.length > 0 && (
-          <p className="traffic-aggregation-note">
-            Top IP, path, and user-agent tables are represented rankings built from each app&apos;s truncated top list.
-            {traffic.ranking_counts_approximate && " In this merged view, row request, error, and byte counts are approximate because entries omitted by an app cannot be included."}
-          </p>
-        )}
+    <>
+      <div className="hd"><TrafficTimeframeSelect loading={loading} onChange={onTimeframe} value={timeframe} /></div>
+      {error && <InlineAlert message={error} />}
+      {loading && data.length === 0 && <LoadingBlock title={`Loading traffic from the ${trafficTimeframeLabel(timeframe).toLowerCase()}`} />}
+      <section className="g4" aria-label="Traffic summary">
+        <MetricCard
+          label="Requests"
+          value={formatCount(traffic.total_requests)}
+          note={`${formatCount(traffic.unique_ips_approximate ? traffic.represented_ips : traffic.reported_unique_ips)} ${traffic.unique_ips_approximate ? "IPs represented" : "unique IPs"}`}
+        />
+        <MetricCard label="Bot requests" value={formatCount(traffic.bot_requests)} note={`${percentage(traffic.bot_requests, traffic.total_requests)} of requests`} tone={traffic.bot_requests ? "warning" : undefined} />
+        <MetricCard label="Error requests" value={formatCount(traffic.error_requests)} note={`${percentage(traffic.error_requests, traffic.total_requests)} · 4xx and 5xx`} tone={traffic.error_requests ? "danger" : "ok"} />
+        <MetricCard label="Transferred" value={formatBytes(traffic.total_bytes)} note={`across ${formatCount(traffic.scope_count)} app scope${traffic.scope_count === 1 ? "" : "s"}`} />
+      </section>
+      {traffic.unique_ips_approximate && (
+        <p className="note">
+          IPs represented is the union of the scoped top-IP lists, not a sum of per-app unique counts. The complete estate-wide unique-IP total may be higher.
+        </p>
+      )}
+      {data.length > 0 && (
+        <p className="note">
+          Top IP, path and user-agent tables are represented rankings built from each app&apos;s truncated top list.
+          {traffic.ranking_counts_approximate && " In this merged view, row request, error and byte counts are approximate because entries omitted by an app cannot be included."}
+        </p>
+      )}
 
-        <div className="two-column traffic-chart-grid">
-          <Panel icon={Activity} title="Request volume">
-            {traffic.timeline.length > 0 ? (
-              <div className="traffic-chart" aria-label="Request volume timeline">
-                <AreaChart
-                  data={traffic.timeline}
-                  margin={{ left: -12, right: 8, top: 8 }}
-                  responsive
-                  style={{ height: "100%", width: "100%" }}
-                >
-                  <defs>
-                    <linearGradient id="trafficRequests" x1="0" x2="0" y1="0" y2="1">
-                      <stop offset="5%" stopColor="#2563eb" stopOpacity={0.28} />
-                      <stop offset="95%" stopColor="#2563eb" stopOpacity={0.02} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid stroke="#e7edf5" strokeDasharray="3 3" vertical={false} />
-                  <XAxis dataKey="start" minTickGap={28} tickFormatter={(value) => formatChartTime(String(value), traffic.timeline_bucket)} tickLine={false} />
-                  <YAxis allowDecimals={false} tickLine={false} width={52} />
-                  <Tooltip labelFormatter={(value) => formatChartLabel(String(value))} />
-                  <Area dataKey="requests" fill="url(#trafficRequests)" name="Requests" stroke="#2563eb" strokeWidth={2} type="monotone" />
-                  <Area dataKey="bot_requests" fill="transparent" name="Bots" stroke="#f59e0b" strokeWidth={1.5} type="monotone" />
-                  <Area dataKey="error_requests" fill="transparent" name="Errors" stroke="#ef4444" strokeWidth={1.5} type="monotone" />
-                </AreaChart>
-              </div>
-            ) : <EmptyState title="No request activity in this window" />}
-          </Panel>
-          <Panel icon={Network} title="HTTP status distribution">
-            <div className="traffic-status-list">
-              {traffic.status_codes.map((status) => {
-                const percent = traffic.total_requests > 0 ? status.requests / traffic.total_requests * 100 : 0;
-                return (
-                  <div className="traffic-status-row" key={status.status_code}>
-                    <span><StatusPill tone={statusTone(status.status_code)} value={String(status.status_code)} /><strong>{formatCount(status.requests)}</strong></span>
-                    <div aria-label={`${percent.toFixed(1)} percent`} className={`traffic-status-bar ${statusTone(status.status_code)}`}>
-                      <span style={{ width: `${Math.max(percent, status.requests ? 1.5 : 0)}%` }} />
-                    </div>
-                    <small>{percent.toFixed(percent < 1 ? 1 : 0)}%</small>
-                  </div>
-                );
-              })}
-              {traffic.status_codes.length === 0 && <EmptyState title="No status codes recorded" />}
-            </div>
-          </Panel>
-        </div>
+      <Panel
+        title="Request volume"
+        action={(
+          <div className="legend">
+            <Chip><span className="sw" style={{ background: "var(--ac)" }} />Requests</Chip>
+            <Chip><span className="sw" style={{ background: "var(--wr)" }} />Bots</Chip>
+            <Chip><span className="sw" style={{ background: "var(--bd)" }} />Errors</Chip>
+          </div>
+        )}
+      >
+        {traffic.timeline.length > 0 ? (
+          <div className="chart-box" role="img" aria-label="Requests, bot requests and error requests over the selected timeframe">
+            <AreaChart
+              data={traffic.timeline}
+              margin={{ left: -12, right: 8, top: 8 }}
+              responsive
+              style={{ height: "100%", width: "100%" }}
+            >
+              <defs>
+                <linearGradient id="trafficRequests" x1="0" x2="0" y1="0" y2="1">
+                  <stop offset="5%" stopColor="var(--ac)" stopOpacity={0.28} />
+                  <stop offset="95%" stopColor="var(--ac)" stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} />
+              <XAxis dataKey="start" minTickGap={28} tickFormatter={(value) => formatChartTime(String(value), traffic.timeline_bucket)} tickLine={false} />
+              <YAxis allowDecimals={false} tickLine={false} width={52} />
+              <Tooltip labelFormatter={(value) => formatChartLabel(String(value))} />
+              <Area dataKey="requests" fill="url(#trafficRequests)" name="Requests" stroke="var(--ac)" strokeWidth={2} type="monotone" />
+              <Area dataKey="bot_requests" fill="transparent" name="Bots" stroke="var(--wr)" strokeWidth={1.5} type="monotone" />
+              <Area dataKey="error_requests" fill="transparent" name="Errors" stroke="var(--bd)" strokeWidth={1.5} type="monotone" />
+            </AreaChart>
+          </div>
+        ) : <EmptyState title="No request activity in this window" />}
+      </Panel>
 
-        <Panel icon={Network} title="Top IP addresses (represented)" action={<span className="traffic-panel-meta">{ips.length} represented</span>}>
-          <ResponsiveTable>
-            <thead><tr><th>IP / identity</th><th>Requests{traffic.ranking_counts_approximate ? " (approx.)" : ""}</th><th>Errors{traffic.ranking_counts_approximate ? " (approx.)" : ""}</th><th>Transferred{traffic.ranking_counts_approximate ? " (approx.)" : ""}</th><th>Policy</th><th>Last seen</th></tr></thead>
+      <div className="split">
+        <Panel title="Top paths" action={<span className="mu sm">{Math.min(paths.length, 25)} represented</span>}>
+          <ResponsiveTable caption="Top paths">
+            <thead><tr><th>Path</th><th className="ar">Requests{approx}</th><th className="ar">Errors{approx}</th></tr></thead>
             <tbody>
-              {ips.map((row) => (
-                <tr className={selectedIP?.row.ip === row.ip ? "selected" : ""} key={row.ip}>
-                  <td>
-                    <button className="traffic-row-button" onClick={() => selectIP(row)} type="button">
-                      <code>{row.ip}</code>
-                      <small>{row.recognized_provider || `${row.origins.length} scope${row.origins.length === 1 ? "" : "s"}`}</small>
-                    </button>
-                    {row.provider_verified && <StatusPill tone="neutral" value="Verified identity" />}
-                  </td>
-                  <td>{rankedValue(formatCount(row.requests), traffic.ranking_counts_approximate)}</td>
-                  <td>{rankedValue(formatCount(row.error_requests), traffic.ranking_counts_approximate)}<small>{percentage(row.error_requests, row.requests)}</small></td>
-                  <td>{rankedValue(formatBytes(row.total_bytes), traffic.ranking_counts_approximate)}</td>
-                  <td><StatusPill tone={policyTone(row.manual_policy)} value={policyLabel(row.manual_policy)} /></td>
-                  <td>{formatRelative(row.last_seen)}</td>
+              {paths.slice(0, 25).map((row) => (
+                <tr key={row.path}>
+                  <td><code>{row.path}</code><small>{row.scope_count} scope{row.scope_count === 1 ? "" : "s"}</small></td>
+                  <td className="ar">{rankedValue(formatCount(row.requests), traffic.ranking_counts_approximate)}</td>
+                  <td className="ar">{rankedValue(formatCount(row.error_requests), traffic.ranking_counts_approximate)}</td>
                 </tr>
               ))}
-              {ips.length === 0 && <tr><td colSpan={6}><EmptyState title="No IP addresses match" /></td></tr>}
+              {paths.length === 0 && <tr><td colSpan={3}><EmptyState title="No paths match" /></td></tr>}
             </tbody>
           </ResponsiveTable>
         </Panel>
-
-        <div className="two-column traffic-lists-grid">
-          <Panel icon={Globe} title="Top paths (represented)" action={<span className="traffic-panel-meta">{Math.min(paths.length, 25)} represented</span>}>
-            <ResponsiveTable>
-              <thead><tr><th>Path</th><th>Requests{traffic.ranking_counts_approximate ? " (approx.)" : ""}</th><th>Errors{traffic.ranking_counts_approximate ? " (approx.)" : ""}</th></tr></thead>
-              <tbody>
-                {paths.slice(0, 25).map((row) => (
-                  <tr key={row.path}><td><code>{row.path}</code><small>{row.scope_count} scope{row.scope_count === 1 ? "" : "s"}</small></td><td>{rankedValue(formatCount(row.requests), traffic.ranking_counts_approximate)}</td><td>{rankedValue(formatCount(row.error_requests), traffic.ranking_counts_approximate)}</td></tr>
-                ))}
-                {paths.length === 0 && <tr><td colSpan={3}><EmptyState title="No paths match" /></td></tr>}
-              </tbody>
-            </ResponsiveTable>
-          </Panel>
-          <Panel icon={Users} title="Top user agents (represented)" action={<span className="traffic-panel-meta">{Math.min(userAgents.length, 25)} represented</span>}>
-            <ResponsiveTable>
-              <thead><tr><th>Client</th><th>Type</th><th>Requests{traffic.ranking_counts_approximate ? " (approx.)" : ""}</th><th>IPs{traffic.ranking_counts_approximate ? " (approx.)" : ""}</th><th>Risk</th></tr></thead>
-              <tbody>
-                {userAgents.slice(0, 25).map((row) => (
-                  <tr className={selectedUserAgent?.row.hash === row.hash ? "selected" : ""} key={row.hash}>
-                    <td>
-                      <button className="traffic-row-button ua" onClick={() => selectUserAgent(row)} type="button">
-                        <strong>{row.known_actor || row.family || "Unknown client"}</strong>
-                        <small>{row.user_agent || "Empty user-agent header"}</small>
-                      </button>
-                    </td>
-                    <td>
-                      <StatusPill
-                        tone={row.actor_type === "malicious" ? "critical" : row.is_bot ? "warning" : "neutral"}
-                        value={row.actor_type === "malicious" ? "Suspicious automation" : row.is_bot ? "Bot" : row.is_tool ? "Tool" : "Client"}
-                      />
-                    </td>
-                    <td>{rankedValue(formatCount(row.requests), traffic.ranking_counts_approximate)}</td>
-                    <td>{rankedValue(formatCount(row.unique_ips), row.unique_ips_approximate || traffic.ranking_counts_approximate)}</td>
-                    <td><StatusPill tone={riskTone(row.risk_score)} value={String(row.risk_score)} /></td>
-                  </tr>
-                ))}
-                {userAgents.length === 0 && <tr><td colSpan={5}><EmptyState title="No user agents match" /></td></tr>}
-              </tbody>
-            </ResponsiveTable>
-          </Panel>
-        </div>
-
-        {data.length > 0 && (
-          <p className="traffic-window-note">
-            {trafficTimeframeLabel(timeframe)} | {traffic.scope_count} deduplicated app scope{traffic.scope_count === 1 ? "" : "s"} | {data.map(({ instance }) => trafficScopeLabel(instance)).join("; ")}
-          </p>
-        )}
+        <Panel title="HTTP status">
+          <div>
+            {traffic.status_codes.map((status, index) => {
+              const percent = traffic.total_requests > 0 ? status.requests / traffic.total_requests * 100 : 0;
+              return (
+                <div className="kvr" key={status.status_code} style={index === 0 ? { borderTop: 0 } : undefined}>
+                  <StatusPill tone={statusTone(status.status_code)} value={String(status.status_code)} />
+                  <Progress
+                    className={`grow bar-${statusTone(status.status_code)}`}
+                    label={`Share of HTTP ${status.status_code}`}
+                    value={Math.max(percent, status.requests ? 1.5 : 0)}
+                    valueText={`${percent.toFixed(1)} percent`}
+                  />
+                  <span className="num ar" style={{ minWidth: 92 }}>{formatCount(status.requests)}<small className="mu"> · {percent.toFixed(percent < 1 ? 1 : 0)}%</small></span>
+                </div>
+              );
+            })}
+            {traffic.status_codes.length === 0 && <EmptyState title="No status codes recorded" />}
+          </div>
+        </Panel>
       </div>
+
+      <Panel title="Top IP addresses" action={<span className="mu sm">{ips.length} represented · select one for network detail and policy</span>}>
+        <ResponsiveTable caption="Top IP addresses">
+          <thead><tr><th>IP / identity</th><th className="ar">Requests{approx}</th><th className="ar">Errors{approx}</th><th className="ar">Transferred{approx}</th><th>Policy</th><th className="ar">Last seen</th></tr></thead>
+          <tbody>
+            {ips.map((row) => (
+              <tr className={selectedIP?.row.ip === row.ip ? "sel" : ""} key={row.ip}>
+                <td>
+                  <button className="link-cell" onClick={() => selectIP(row)} type="button">
+                    <span className="code-inline">{row.ip}</span>
+                    <small>{row.recognized_provider || `${row.origins.length} scope${row.origins.length === 1 ? "" : "s"}`}</small>
+                  </button>
+                  {row.provider_verified && <StatusPill tone="neutral" icon="check" value="Verified identity" />}
+                </td>
+                <td className="ar">{rankedValue(formatCount(row.requests), traffic.ranking_counts_approximate)}</td>
+                <td className="ar">{rankedValue(formatCount(row.error_requests), traffic.ranking_counts_approximate)}<small>{percentage(row.error_requests, row.requests)}</small></td>
+                <td className="ar">{rankedValue(formatBytes(row.total_bytes), traffic.ranking_counts_approximate)}</td>
+                <td><StatusPill tone={policyTone(row.manual_policy)} value={policyLabel(row.manual_policy)} /></td>
+                <td className="ar mu">{formatRelative(row.last_seen)}</td>
+              </tr>
+            ))}
+            {ips.length === 0 && <tr><td colSpan={6}><EmptyState title="No IP addresses match" /></td></tr>}
+          </tbody>
+        </ResponsiveTable>
+      </Panel>
+
+      <Panel title="Top user agents" action={<span className="mu sm">{Math.min(userAgents.length, 25)} represented</span>}>
+        <ResponsiveTable caption="Top user agents">
+          <thead><tr><th>Client</th><th>Type</th><th className="ar">Requests{approx}</th><th className="ar">IPs{approx}</th><th>Risk</th></tr></thead>
+          <tbody>
+            {userAgents.slice(0, 25).map((row) => (
+              <tr className={selectedUserAgent?.row.hash === row.hash ? "sel" : ""} key={row.hash}>
+                <td style={{ minWidth: 240 }}>
+                  <button className="link-cell" onClick={() => selectUserAgent(row)} type="button">
+                    {row.known_actor || row.family || "Unknown client"}
+                    <small className="code-inline">{row.user_agent || "Empty user-agent header"}</small>
+                  </button>
+                </td>
+                <td>
+                  <StatusPill
+                    tone={row.actor_type === "malicious" ? "critical" : row.is_bot ? "warning" : "neutral"}
+                    {...(row.is_bot || row.is_tool || row.actor_type === "malicious" ? { icon: "bot" as const } : {})}
+                    value={row.actor_type === "malicious" ? "Suspicious automation" : row.is_bot ? "Bot" : row.is_tool ? "Tool" : "Client"}
+                  />
+                </td>
+                <td className="ar">{rankedValue(formatCount(row.requests), traffic.ranking_counts_approximate)}</td>
+                <td className="ar">{rankedValue(formatCount(row.unique_ips), row.unique_ips_approximate || traffic.ranking_counts_approximate)}</td>
+                <td><StatusPill tone={riskTone(row.risk_score)} value={String(row.risk_score)} /></td>
+              </tr>
+            ))}
+            {userAgents.length === 0 && <tr><td colSpan={5}><EmptyState title="No user agents match" /></td></tr>}
+          </tbody>
+        </ResponsiveTable>
+      </Panel>
+
+      {data.length > 0 && (
+        <p className="note">
+          <UiIcon name="clock" small /> {trafficTimeframeLabel(timeframe)} · {traffic.scope_count} deduplicated app scope{traffic.scope_count === 1 ? "" : "s"} · {data.map(({ instance }) => trafficScopeLabel(instance)).join("; ")}
+        </p>
+      )}
 
       {selectedIP && (
         <TrafficIPDetailPanel
@@ -268,7 +285,7 @@ export function TrafficPage({
           origins={selectedUserAgent.row.origins}
         />
       )}
-    </div>
+    </>
   );
 }
 

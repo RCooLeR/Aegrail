@@ -1,11 +1,14 @@
-import { Loader2, ShieldCheck, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+// The detail of one IP address or one user agent from the Traffic and Bots pages, in web-kit's
+// modal dialog (focus kept inside; Escape, the close button and the backdrop close it).
+import { Button, Field, Modal, Select, TextArea } from "@rcooler/react-ui";
+import { useEffect, useState, type ReactNode } from "react";
 import type { InstanceModel } from "../../estate";
 import type { TrafficIPDetail, TrafficUserAgentDetail } from "../../types";
 import type { TrafficOrigin } from "../model/traffic";
 import type { TrafficIPDetailState, TrafficUserAgentDetailState } from "../types";
 import { formatDate, formatRelative } from "../utils/time";
-import { EmptyState, InlineAlert, LoadingBlock, ResponsiveTable, StatusPill } from "./common";
+import { EmptyState, InlineAlert, LoadingBlock, MiniBlock, Notice, ResponsiveTable, StatusPill } from "./common";
+import { Spinner } from "./UiIcon";
 
 type OriginProps = {
   instance: InstanceModel;
@@ -38,12 +41,7 @@ export function TrafficIPDetailPanel({
   origins: TrafficOrigin[];
   policyLoading: boolean;
 }) {
-  const panelRef = useRef<HTMLElement>(null);
   const [reason, setReason] = useState("");
-
-  useEffect(() => {
-    panelRef.current?.focus();
-  }, [ip]);
 
   useEffect(() => {
     setReason(detailState?.detail.policy.reason ?? "");
@@ -53,112 +51,92 @@ export function TrafficIPDetailPanel({
   const manualPolicy = detail?.policy.policy ?? "neutral";
 
   return (
-    <aside
-      aria-labelledby="traffic-ip-detail-title"
-      aria-live="polite"
-      className="traffic-detail-panel"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
-      }}
-      ref={panelRef}
-      tabIndex={-1}
-    >
-      <DetailHeader eyebrow="IP address" id="traffic-ip-detail-title" onClose={onClose} title={ip} />
-      <OriginPicker instance={instance} onOrigin={onOrigin} origins={origins} />
-      {loading && <LoadingBlock title="Looking up IP details" />}
-      {error && <InlineAlert message={error} />}
-      {!loading && detail && (
-        <div className="traffic-detail-content">
-          <div className={`traffic-trust-card ${policyTone(manualPolicy)}`}>
-            <ShieldCheck size={20} />
-            <span>
-              <strong>{policyLabel(manualPolicy)}</strong>
-              <small>{policyDescription(manualPolicy)}</small>
-            </span>
-          </div>
+    <Modal open size="lg" closeLabel="Close details" onClose={onClose} title={<span className="mono">{ip}</span>}>
+      <div className="stack" aria-live="polite">
+        <OriginPicker instance={instance} onOrigin={onOrigin} origins={origins} />
+        {loading && <LoadingBlock title="Looking up IP details" />}
+        {error && <InlineAlert message={error} />}
+        {!loading && detail && (
+          <>
+            <Notice tone={manualPolicy === "blocked" ? "bad" : manualPolicy === "trusted" ? "ok" : "warn"}>
+              <div className="b">{policyLabel(manualPolicy)}</div>
+              <div className="sm">{policyDescription(manualPolicy)}</div>
+            </Notice>
 
-          <DetailMetrics
-            values={[
-              ["Requests", formatCount(detail.requests)],
-              ["Errors", formatCount(detail.error_requests)],
-              ["Transferred", formatBytes(detail.total_bytes)],
-              ["Last seen", formatRelative(detail.last_seen)]
-            ]}
-          />
-
-          <section className="traffic-detail-section">
-            <h3>Network intelligence</h3>
-            <dl className="traffic-detail-list">
-              <DetailItem label="Network" value={humanize(detail.intel.network_class)} />
-              <DetailItem label="Lookup" value={humanize(detail.intel.lookup_status)} />
-              <DetailItem label="Reverse DNS" value={detail.intel.reverse_dns.join(", ") || "No hostname found"} />
-              <DetailItem label="DNS confirmed" value={detail.intel.dns_verified ? "Yes" : "No"} />
-              <DetailItem label="Provider" value={detail.intel.recognized_provider || "Not recognized"} />
-              <DetailItem
-                label="Provider identity"
-                value={detail.intel.provider_verified ? "Verified by forward-confirmed DNS" : "Not verified"}
-              />
-            </dl>
-            {detail.intel.provider_verified && (
-              <p className="traffic-identity-note">
-                Verified provider identity identifies the network owner. It does not mark this IP as trusted.
-              </p>
-            )}
-            {detail.intel.last_error && <InlineAlert message={detail.intel.last_error} />}
-          </section>
-
-          <section className="traffic-detail-section">
-            <h3>Manual policy</h3>
-            <p className="traffic-section-copy">
-              Only an explicit Trusted policy labels this address as trusted. Policy labels do not suppress findings or enforce network rules.
-            </p>
-            <label className="traffic-policy-reason">
-              Reason
-              <textarea
-                disabled={!canManagePolicy || policyLoading}
-                maxLength={2000}
-                onChange={(event) => setReason(event.target.value)}
-                placeholder="Why is this policy appropriate?"
-                value={reason}
-              />
-            </label>
-            <div className="traffic-policy-actions" role="group" aria-label="IP policy">
-              {(["neutral", "trusted", "blocked"] as const).map((policy) => (
-                <button
-                  aria-pressed={manualPolicy === policy}
-                  className={`ghost-button compact policy-${policy}`}
-                  disabled={!canManagePolicy || policyLoading || (
-                    manualPolicy === policy && reason.trim() === (detail.policy.reason ?? "").trim()
-                  )}
-                  key={policy}
-                  onClick={() => void onPolicy(instance, detail.ip, policy, reason)}
-                  type="button"
-                >
-                  {policyLoading && manualPolicy !== policy && <Loader2 className="spin" size={14} />}
-                  {policyLabel(policy)}
-                </button>
-              ))}
+            <div className="facts">
+              <MiniBlock label="Requests" value={formatCount(detail.requests)} />
+              <MiniBlock label="Errors" value={formatCount(detail.error_requests)} />
+              <MiniBlock label="Transferred" value={formatBytes(detail.total_bytes)} />
+              <MiniBlock label="Last seen" value={formatRelative(detail.last_seen)} />
             </div>
-            {!canManagePolicy && <small className="traffic-permission-note">Operator access is required to change policy.</small>}
-            {detail.policy.updated_by && (
-              <small className="traffic-permission-note">
-                Last changed by {detail.policy.updated_by}{detail.policy.updated_at ? `, ${formatRelative(detail.policy.updated_at)}` : ""}.
-              </small>
-            )}
-          </section>
 
-          <Breakdown detail={detail} />
-        </div>
-      )}
-      {!loading && !error && !detail && <EmptyState title="No IP details loaded" />}
-    </aside>
+            <DetailSection title="Network intelligence">
+              <div>
+                <DetailItem first label="Network" value={humanize(detail.intel.network_class)} />
+                <DetailItem label="Lookup" value={humanize(detail.intel.lookup_status)} />
+                <DetailItem label="Reverse DNS" value={detail.intel.reverse_dns.join(", ") || "No hostname found"} />
+                <DetailItem label="DNS confirmed" value={detail.intel.dns_verified ? "Yes" : "No"} />
+                <DetailItem label="Provider" value={detail.intel.recognized_provider || "Not recognized"} />
+                <DetailItem label="Provider identity" value={detail.intel.provider_verified ? "Verified by forward-confirmed DNS" : "Not verified"} />
+              </div>
+              {detail.intel.provider_verified && (
+                <p className="note">Verified provider identity identifies the network owner. It does not mark this IP as trusted.</p>
+              )}
+              {detail.intel.last_error && <InlineAlert message={detail.intel.last_error} />}
+            </DetailSection>
+
+            <DetailSection title="Manual policy">
+              <p className="note">
+                Only an explicit Trusted policy labels this address as trusted. Policy labels do not suppress findings or enforce network rules.
+              </p>
+              <Field label="Reason">
+                {(control) => (
+                  <TextArea
+                    {...control}
+                    disabled={!canManagePolicy || policyLoading}
+                    maxLength={2000}
+                    onChange={(event) => setReason(event.target.value)}
+                    placeholder="Why is this policy appropriate?"
+                    value={reason}
+                  />
+                )}
+              </Field>
+              <div className="sg" role="group" aria-label="IP policy">
+                {(["neutral", "trusted", "blocked"] as const).map((policy) => (
+                  <Button
+                    aria-pressed={manualPolicy === policy}
+                    on={manualPolicy === policy}
+                    disabled={!canManagePolicy || policyLoading || (
+                      manualPolicy === policy && reason.trim() === (detail.policy.reason ?? "").trim()
+                    )}
+                    key={policy}
+                    onClick={() => void onPolicy(instance, detail.ip, policy, reason)}
+                  >
+                    {policyLoading && manualPolicy !== policy && <Spinner small />}
+                    {policyLabel(policy)}
+                  </Button>
+                ))}
+              </div>
+              {!canManagePolicy && <p className="note">Operator access is required to change policy.</p>}
+              {detail.policy.updated_by && (
+                <p className="note">
+                  Last changed by {detail.policy.updated_by}{detail.policy.updated_at ? `, ${formatRelative(detail.policy.updated_at)}` : ""}.
+                </p>
+              )}
+            </DetailSection>
+
+            <Breakdown detail={detail} />
+          </>
+        )}
+        {!loading && !error && !detail && <EmptyState title="No IP details loaded" />}
+      </div>
+    </Modal>
   );
 }
 
 export function TrafficUserAgentDetailPanel({
   detailState,
   error,
-  hash,
   instance,
   loading,
   onClose,
@@ -174,146 +152,118 @@ export function TrafficUserAgentDetailPanel({
   onOrigin: (instance: InstanceModel) => void;
   origins: TrafficOrigin[];
 }) {
-  const panelRef = useRef<HTMLElement>(null);
-  useEffect(() => {
-    panelRef.current?.focus();
-  }, [hash]);
   const detail = detailState?.detail;
   return (
-    <aside
-      aria-labelledby="traffic-ua-detail-title"
-      aria-live="polite"
-      className="traffic-detail-panel"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
-      }}
-      ref={panelRef}
-      tabIndex={-1}
-    >
-      <DetailHeader
-        eyebrow="User agent"
-        id="traffic-ua-detail-title"
-        onClose={onClose}
-        title={detail?.known_actor || detail?.family || "Client details"}
-      />
-      <OriginPicker instance={instance} onOrigin={onOrigin} origins={origins} />
-      {loading && <LoadingBlock title="Loading user-agent details" />}
-      {error && <InlineAlert message={error} />}
-      {!loading && detail && (
-        <div className="traffic-detail-content">
-          <div className="traffic-identity-row">
-            <StatusPill
-              value={detail.actor_type === "malicious" ? "Suspicious automation" : detail.is_bot ? "Bot / crawler" : detail.is_tool ? "Automation tool" : "Browser / client"}
-              tone={detail.actor_type === "malicious" ? "critical" : detail.is_bot ? "warning" : "neutral"}
-            />
-            {detail.known_actor && <StatusPill value={detail.known_actor} tone="healthy" />}
-            <StatusPill value={`Risk ${detail.risk_score}`} tone={detail.risk_score >= 70 ? "critical" : detail.risk_score >= 40 ? "warning" : "neutral"} />
-          </div>
-          <code className="traffic-user-agent-raw">{detail.user_agent || "Empty user-agent header"}</code>
-          <DetailMetrics
-            values={[
-              ["Requests", formatCount(detail.requests)],
-              ["Unique IPs", formatCount(detail.unique_ips)],
-              ["Errors", formatCount(detail.error_requests)],
-              ["Last seen", formatRelative(detail.last_seen)]
-            ]}
-          />
-          <section className="traffic-detail-section">
-            <h3>Client analysis</h3>
-            <dl className="traffic-detail-list">
-              <DetailItem label="Family" value={detail.family || "Unknown"} />
-              <DetailItem label="Actor type" value={humanize(detail.actor_type)} />
-              <DetailItem label="Browser" value={versionedLabel(detail.browser_family, detail.browser_version)} />
-              <DetailItem label="Operating system" value={versionedLabel(detail.os_family, detail.os_version)} />
-              <DetailItem label="Device" value={detail.device_family || "Unknown"} />
-              <DetailItem label="SHA-256" value={detail.hash} />
-            </dl>
-          </section>
-          <UserAgentBreakdown detail={detail} />
-        </div>
-      )}
-      {!loading && !error && !detail && <EmptyState title="No user-agent details loaded" />}
-    </aside>
+    <Modal open size="lg" closeLabel="Close details" onClose={onClose} title={detail?.known_actor || detail?.family || "Client details"}>
+      <div className="stack" aria-live="polite">
+        <OriginPicker instance={instance} onOrigin={onOrigin} origins={origins} />
+        {loading && <LoadingBlock title="Loading user-agent details" />}
+        {error && <InlineAlert message={error} />}
+        {!loading && detail && (
+          <>
+            <div className="hd" style={{ gap: 6 }}>
+              <StatusPill
+                value={detail.actor_type === "malicious" ? "Suspicious automation" : detail.is_bot ? "Bot / crawler" : detail.is_tool ? "Automation tool" : "Browser / client"}
+                tone={detail.actor_type === "malicious" ? "critical" : detail.is_bot ? "warning" : "neutral"}
+              />
+              {detail.known_actor && <StatusPill value={detail.known_actor} tone="healthy" />}
+              <StatusPill value={`Risk ${detail.risk_score}`} tone={detail.risk_score >= 70 ? "critical" : detail.risk_score >= 40 ? "warning" : "neutral"} />
+            </div>
+            <pre className="code">{detail.user_agent || "Empty user-agent header"}</pre>
+            <div className="facts">
+              <MiniBlock label="Requests" value={formatCount(detail.requests)} />
+              <MiniBlock label="Unique IPs" value={formatCount(detail.unique_ips)} />
+              <MiniBlock label="Errors" value={formatCount(detail.error_requests)} />
+              <MiniBlock label="Last seen" value={formatRelative(detail.last_seen)} />
+            </div>
+            <DetailSection title="Client analysis">
+              <div>
+                <DetailItem first label="Family" value={detail.family || "Unknown"} />
+                <DetailItem label="Actor type" value={humanize(detail.actor_type)} />
+                <DetailItem label="Browser" value={versionedLabel(detail.browser_family, detail.browser_version)} />
+                <DetailItem label="Operating system" value={versionedLabel(detail.os_family, detail.os_version)} />
+                <DetailItem label="Device" value={detail.device_family || "Unknown"} />
+                <DetailItem label="SHA-256" value={<span className="mono">{detail.hash}</span>} />
+              </div>
+            </DetailSection>
+            <UserAgentBreakdown detail={detail} />
+          </>
+        )}
+        {!loading && !error && !detail && <EmptyState title="No user-agent details loaded" />}
+      </div>
+    </Modal>
   );
 }
 
-function DetailHeader({ eyebrow, id, onClose, title }: { eyebrow: string; id: string; onClose: () => void; title: string }) {
+function DetailSection({ children, title }: { children: ReactNode; title: string }) {
   return (
-    <header className="traffic-detail-header">
-      <span>
-        <small>{eyebrow}</small>
-        <h2 id={id}>{title}</h2>
-      </span>
-      <button aria-label="Close details" className="icon-button traffic-detail-close" onClick={onClose} type="button">
-        <X size={17} />
-      </button>
-    </header>
+    <section className="stack" style={{ gap: 8 }}>
+      <h3 className="h2">{title}</h3>
+      {children}
+    </section>
   );
 }
 
 function OriginPicker({ instance, onOrigin, origins }: OriginProps) {
   return (
-    <label className="traffic-origin-picker">
-      Scope
-      <select
-        onChange={(event) => {
-          const next = origins.find((origin) => origin.instance.key === event.target.value);
-          if (next) onOrigin(next.instance);
-        }}
-        value={instance.key}
-      >
-        {origins.map((origin) => (
-          <option key={origin.instance.key} value={origin.instance.key}>
-            {scopeLabel(origin.instance)} | {formatCount(origin.requests)} requests
-          </option>
-        ))}
-      </select>
-    </label>
+    <Field label="Scope">
+      {(control) => (
+        <Select
+          {...control}
+          onChange={(event) => {
+            const next = origins.find((origin) => origin.instance.key === event.target.value);
+            if (next) onOrigin(next.instance);
+          }}
+          value={instance.key}
+        >
+          {origins.map((origin) => (
+            <option key={origin.instance.key} value={origin.instance.key}>
+              {scopeLabel(origin.instance)} · {formatCount(origin.requests)} requests
+            </option>
+          ))}
+        </Select>
+      )}
+    </Field>
   );
 }
 
-function DetailMetrics({ values }: { values: Array<[string, string]> }) {
+function DetailItem({ first, label, value }: { first?: boolean; label: string; value: ReactNode }) {
   return (
-    <div className="traffic-detail-metrics">
-      {values.map(([label, value]) => <span key={label}><small>{label}</small><strong>{value}</strong></span>)}
+    <div className="kvr" style={first ? { borderTop: 0 } : undefined}>
+      <span className="mu grow">{label}</span>
+      <span className="v">{value}</span>
     </div>
   );
-}
-
-function DetailItem({ label, value }: { label: string; value: string }) {
-  return <><dt>{label}</dt><dd>{value}</dd></>;
 }
 
 function Breakdown({ detail }: { detail: TrafficIPDetail }) {
   return (
     <>
       <StatusBreakdown statusCodes={detail.status_codes} total={detail.requests} />
-      <section className="traffic-detail-section">
-        <h3>Top paths</h3>
-        <ResponsiveTable>
-          <thead><tr><th>Path</th><th>Requests</th><th>Errors</th></tr></thead>
+      <DetailSection title="Top paths">
+        <ResponsiveTable caption="Top paths">
+          <thead><tr><th>Path</th><th className="ar">Requests</th><th className="ar">Errors</th></tr></thead>
           <tbody>
             {detail.top_paths.slice(0, 8).map((path) => (
-              <tr key={path.path}><td><code>{path.path}</code></td><td>{formatCount(path.requests)}</td><td>{formatCount(path.error_requests)}</td></tr>
+              <tr key={path.path}><td><code>{path.path}</code></td><td className="ar">{formatCount(path.requests)}</td><td className="ar">{formatCount(path.error_requests)}</td></tr>
             ))}
           </tbody>
         </ResponsiveTable>
-      </section>
-      <section className="traffic-detail-section">
-        <h3>Top user agents</h3>
-        <ResponsiveTable>
-          <thead><tr><th>Client</th><th>Requests</th><th>Risk</th></tr></thead>
+      </DetailSection>
+      <DetailSection title="Top user agents">
+        <ResponsiveTable caption="Top user agents">
+          <thead><tr><th>Client</th><th className="ar">Requests</th><th>Risk</th></tr></thead>
           <tbody>
             {detail.user_agents.slice(0, 8).map((client) => (
               <tr key={client.hash}>
                 <td><strong>{client.known_actor || client.family || "Unknown client"}</strong><small>{client.user_agent || "Empty user-agent header"}</small></td>
-                <td>{formatCount(client.requests)}</td>
+                <td className="ar">{formatCount(client.requests)}</td>
                 <td><StatusPill value={String(client.risk_score)} tone={client.risk_score >= 70 ? "critical" : client.risk_score >= 40 ? "warning" : "neutral"} /></td>
               </tr>
             ))}
           </tbody>
         </ResponsiveTable>
-      </section>
+      </DetailSection>
       <RecentRequests requests={detail.recent_requests} />
     </>
   );
@@ -323,32 +273,30 @@ function UserAgentBreakdown({ detail }: { detail: TrafficUserAgentDetail }) {
   return (
     <>
       <StatusBreakdown statusCodes={detail.status_codes} total={detail.requests} />
-      <section className="traffic-detail-section">
-        <h3>Top IPs</h3>
-        <ResponsiveTable>
-          <thead><tr><th>IP</th><th>Requests</th><th>Policy</th></tr></thead>
+      <DetailSection title="Top IPs">
+        <ResponsiveTable caption="Top IPs">
+          <thead><tr><th>IP</th><th className="ar">Requests</th><th>Policy</th></tr></thead>
           <tbody>
             {detail.top_ips.slice(0, 8).map((ip) => (
               <tr key={ip.ip}>
                 <td><code>{ip.ip}</code></td>
-                <td>{formatCount(ip.requests)}</td>
+                <td className="ar">{formatCount(ip.requests)}</td>
                 <td><StatusPill value={policyLabel(ip.manual_policy)} tone={policyTone(ip.manual_policy)} /></td>
               </tr>
             ))}
           </tbody>
         </ResponsiveTable>
-      </section>
-      <section className="traffic-detail-section">
-        <h3>Top paths</h3>
-        <ResponsiveTable>
-          <thead><tr><th>Path</th><th>Requests</th><th>Errors</th></tr></thead>
+      </DetailSection>
+      <DetailSection title="Top paths">
+        <ResponsiveTable caption="Top paths">
+          <thead><tr><th>Path</th><th className="ar">Requests</th><th className="ar">Errors</th></tr></thead>
           <tbody>
             {detail.top_paths.slice(0, 8).map((path) => (
-              <tr key={path.path}><td><code>{path.path}</code></td><td>{formatCount(path.requests)}</td><td>{formatCount(path.error_requests)}</td></tr>
+              <tr key={path.path}><td><code>{path.path}</code></td><td className="ar">{formatCount(path.requests)}</td><td className="ar">{formatCount(path.error_requests)}</td></tr>
             ))}
           </tbody>
         </ResponsiveTable>
-      </section>
+      </DetailSection>
       <RecentRequests requests={detail.recent_requests} />
     </>
   );
@@ -356,9 +304,8 @@ function UserAgentBreakdown({ detail }: { detail: TrafficUserAgentDetail }) {
 
 function StatusBreakdown({ statusCodes, total }: { statusCodes: TrafficIPDetail["status_codes"]; total: number }) {
   return (
-    <section className="traffic-detail-section">
-      <h3>HTTP status</h3>
-      <div className="traffic-identity-row">
+    <DetailSection title="HTTP status">
+      <div className="hd" style={{ gap: 6 }}>
         {statusCodes.map((item) => (
           <StatusPill
             key={item.status_code}
@@ -366,29 +313,28 @@ function StatusBreakdown({ statusCodes, total }: { statusCodes: TrafficIPDetail[
             value={`${item.status_code}: ${formatCount(item.requests)} (${total ? (item.requests / total * 100).toFixed(1) : "0"}%)`}
           />
         ))}
-        {statusCodes.length === 0 && <span className="traffic-permission-note">No status-code breakdown available.</span>}
+        {statusCodes.length === 0 && <span className="note">No status-code breakdown available.</span>}
       </div>
-    </section>
+    </DetailSection>
   );
 }
 
 function RecentRequests({ requests }: { requests: TrafficIPDetail["recent_requests"] }) {
   return (
-    <section className="traffic-detail-section">
-      <h3>Recent requests</h3>
-      <ResponsiveTable>
+    <DetailSection title="Recent requests">
+      <ResponsiveTable caption="Recent requests">
         <thead><tr><th>Time</th><th>Request</th><th>Status</th></tr></thead>
         <tbody>
           {requests.slice(0, 12).map((request) => (
             <tr key={request.event_id}>
-              <td title={formatDate(request.event_time)}>{formatRelative(request.event_time)}</td>
-              <td><strong>{request.method}</strong><small>{request.path}</small></td>
-              <td>{request.status_code || "-"}</td>
+              <td className="num" title={formatDate(request.event_time)}>{formatRelative(request.event_time)}</td>
+              <td><strong>{request.method}</strong><small className="code-inline">{request.path}</small></td>
+              <td>{request.status_code || "—"}</td>
             </tr>
           ))}
         </tbody>
       </ResponsiveTable>
-    </section>
+    </DetailSection>
   );
 }
 
@@ -413,7 +359,7 @@ function policyDescription(policy: string) {
 }
 
 function scopeLabel(instance: InstanceModel) {
-  return `${instance.companyName} / ${instance.projectName} / ${instance.environmentName} / ${instance.appName}`;
+  return `${instance.companyName} · ${instance.projectName} · ${instance.environmentName} · ${instance.appName}`;
 }
 
 function humanize(value?: string) {
