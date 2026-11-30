@@ -260,7 +260,8 @@ function PushNotificationSettings({ scope }: { scope: ApiScope }) {
       if (nextPermission !== "granted") {
         throw new Error("Browser notification permission was not granted");
       }
-      const registration = await navigator.serviceWorker.register("/dashboard/aegrail-sw.js", { scope: "/dashboard/" });
+      await navigator.serviceWorker.register("/dashboard/aegrail-sw.js", { scope: "/dashboard/" });
+      const registration = await navigator.serviceWorker.ready;
       const existing = await registration.pushManager.getSubscription();
       const subscription = existing ?? await registration.pushManager.subscribe({
         applicationServerKey: urlBase64ToUint8Array(config.public_key),
