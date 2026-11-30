@@ -1,0 +1,61 @@
+agent
+agent version
+agent install
+  --config type=string default=".aegrail/agent.json"
+  --queue-dir type=string default=".aegrail/queue"
+  --hub-url type=string default= required
+  --hub-protocol type=string default="aegrail-wire-v1"
+  --hub-public-key type=string default= required
+  --node-secret type=string default=
+  --node-secret-env type=string default=
+  --org type=string default= required
+  --project type=string default= required
+  --env type=string default= required
+  --app type=string default=
+  --service type=string default=
+  --host type=string default= required
+  --agent-id type=string default= required
+  --region type=string default=
+  --label type=string default=
+agent config
+agent config validate
+  --config type=string default=".aegrail/agent.yaml"
+agent status
+  --config type=string default=".aegrail/agent.json"
+  --queue-dir type=string default=".aegrail/queue"
+agent enqueue
+agent enqueue event
+  --config type=string default=".aegrail/agent.json"
+  --queue-dir type=string default=".aegrail/queue"
+  --batch-id type=string default=
+  --type type=string default= required
+  --target type=string default=
+  --severity type=string default="info"
+  --message type=string default=
+  --event-time type=string default=
+  --region type=string default=
+  --label type=string default=
+  --payload type=string default=
+agent send
+  --config type=string default=".aegrail/agent.json"
+  --queue-dir type=string default=".aegrail/queue"
+  --limit type=int default=0
+agent start
+  --config type=string default=".aegrail/agent.json"
+  --queue-dir type=string default=".aegrail/queue"
+  --watch type=string default=
+  --log type=string default=
+  --root type=string default=
+  --profile type=string default=
+  --interval type=duration default=30s
+  --once type=bool default=false
+  --send-limit type=int default=0
+agent run
+  --config type=string default=".aegrail/agent.yaml"
+  --once type=bool default=false
+  --bootstrap type=bool default=false
+  --discard-pending type=bool default=false
+  --send-limit type=int default=0
+  --interval type=duration default=0s
+agent module
+agent module list
