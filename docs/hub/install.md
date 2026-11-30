@@ -5,7 +5,8 @@
 - Go matching the version in `hub/go.mod`.
 - PostgreSQL with the migrations in `hub/migrations`.
 - A Hub wire private key for encrypted Agent traffic.
-- A strong user secret for encrypting pending and active TOTP secrets.
+- A strong user secret for CSRF tokens and encrypting authenticator keys.
+- Optional: a Google OAuth client for Sign in with Google (see below).
 
 For local PostgreSQL, see [Services Install](../services/install.md).
 
@@ -65,12 +66,46 @@ Set `AEGRAIL_MAINTENANCE_INTERVAL=0` to disable the worker temporarily.
 Owners can inspect database size and core table estimates through
 `GET /api/v1/system/status`.
 
+First visit:
+
+- While no dashboard account exists, `hub serve` logs `no dashboard account exists` and the first
+  visit to `/dashboard/` shows the setup form. That first account becomes the owner.
+- The owner then turns the authenticator app on (QR code) and signs in again with the password and
+  a code. Link Google afterwards under Settings, Sign-in security.
+
 Dashboard authentication lockout:
 
 - Ten failed password/TOTP attempts for an existing user lock that user for 15 minutes.
 - A correct password during the lockout window is still rejected.
 - Successful login resets the failed counter.
-- Login success/failure, TOTP failure, lockout, and logout events are stored in `hub_auth_events`.
+- Setup, sign-in, Google, authenticator, lockout, and logout events are stored in `hub_auth_events`.
+
+Lost authenticator (there are no recovery codes): an admin turns it off on the Users page, or on
+the server:
+
+```powershell
+go run ./cmd/hub users reset-authenticator --email owner@example.test
+```
+
+Sign in with Google (optional):
+
+1. In the Google Cloud console, APIs & Services, Credentials, create an OAuth client ID of type
+   **Web application**. Authorized redirect URI: `<AEGRAIL_HUB_PUBLIC_URL>/api/v1/federation/callback`,
+   for example `https://dash.example.test/api/v1/federation/callback` (for a local test,
+   `http://localhost:8787/api/v1/federation/callback`). No JavaScript origins are needed.
+2. On the OAuth consent screen the Hub needs only the `openid` scope. "Testing" status with your
+   own Google account as test user is enough.
+3. Save the client secret in its own file and write the client file next to it (the shared kit
+   format; unknown members are refused):
+
+   ```json
+   {"issuer": "https://accounts.google.com", "client_id": "<id>.apps.googleusercontent.com", "client_secret_file": "google-client-secret"}
+   ```
+
+4. Set `AEGRAIL_HUB_OIDC_CONFIG_FILE` to the client file and `AEGRAIL_HUB_PUBLIC_URL` to the
+   origin the browser uses (https, or http only on a loopback address). `hub serve` refuses to
+   start when the file cannot be read or the public URL is missing. Google is contacted on the
+   first Google sign-in, so a Google outage leaves password sign-in working.
 
 CLI audit lookup:
 
@@ -98,7 +133,7 @@ AEGRAIL_HUB_PUBLIC_URL
 
 Set this to the operator-facing Hub URL, for example
 `https://aegrail.example.test`. Email and browser-push notifications use it to
-link back to issue details.
+link back to issue details, and Sign in with Google builds its callback from it.
 
 Optional finding notification webhook:
 

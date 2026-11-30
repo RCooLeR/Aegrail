@@ -29,7 +29,7 @@ PostgreSQL stores:
 - deployment markers
 - typed request traffic, parsed User-Agent identity, IP intelligence, and manual IP policy
 - model analysis reports and provenance
-- dashboard users, sessions, and encrypted TOTP material
+- dashboard users, sessions (token digests only), encrypted authenticator keys, and linked Google identities
 - dashboard authentication audit events
 - browser-push subscriptions for dashboard users
 - maintenance run summaries
@@ -57,12 +57,26 @@ The Hub process validates required security secrets at startup in `serve` mode.
 `AEGRAIL_DATABASE_URL` is required so production does not silently fall back to
 local insecure credentials. `AEGRAIL_HUB_WIRE_PRIVATE_KEY` is required before
 Agent ingest can decrypt wire envelopes, and `AEGRAIL_HUB_USER_SECRET` is
-required before dashboard TOTP material and CSRF tokens can be used safely.
-Hub derives the TOTP-at-rest encryption key with HKDF-SHA-256 and stores only
-AES-GCM ciphertext for pending and active TOTP secrets.
+required before dashboard authenticator keys and CSRF tokens can be used safely.
+Hub derives the key-at-rest encryption key with HKDF-SHA-256 and stores only
+AES-GCM ciphertext for pending and active authenticator keys, bound to the account.
+Passwords are argon2id hashes and session cookies are stored only as SHA-256
+digests (kit `webauth`).
+
+Sign in with Google is optional (`AEGRAIL_HUB_OIDC_CONFIG_FILE`). It uses kit's
+OpenID Connect flow: PKCE, nonce, a one-time attempt bound to the browser by a
+cookie, and an ID token checked for issuer, audience and signature. A Google
+identity signs in only the account that linked it while signed in, matched by
+the exact issuer and subject; an email address never links an account. A Google
+sign-in counts as strong enough without the Aegrail authenticator; a password
+sign-in of an account that requires 2FA needs the authenticator code.
+
+While no account exists, the first visit to the dashboard creates the owner
+(`POST /api/v1/setup`); `hub serve` logs a warning while that setup is open.
 
 Dashboard authentication keeps a small audit trail in PostgreSQL. The Hub records
-login successes, login failures, TOTP failures, lockouts, and logouts with the
+setup, login successes and failures, TOTP failures, Google sign-ins and their
+failures, Google links and unlinks, authenticator changes, lockouts, and logouts with the
 normalized email, user ID when known, source IP resolved through trusted proxy
 rules, User-Agent, and timestamp. Ten failed password/TOTP attempts lock the
 existing account for 15 minutes. Lockout is per user account and successful

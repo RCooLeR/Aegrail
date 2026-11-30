@@ -16,6 +16,26 @@ func hubUsersCommand(meta domain.AppMeta) *urfavecli.Command {
 		Usage: "inspect Hub users and authentication events",
 		Commands: []*urfavecli.Command{
 			{
+				Name:  "reset-authenticator",
+				Usage: "turn a user's authenticator app off and end every session of the account, for a lost phone",
+				Flags: []urfavecli.Flag{
+					&urfavecli.StringFlag{Name: "email", Usage: "the account's email", Required: true},
+				},
+				Action: func(ctx context.Context, c *urfavecli.Command) error {
+					container, cleanup, err := newDatabaseContainer(ctx, meta)
+					if err != nil {
+						return err
+					}
+					defer cleanup()
+					user, err := container.Hub.ResetHubUserAuthenticatorByEmail(ctx, c.String("email"))
+					if err != nil {
+						return err
+					}
+					fmt.Fprintf(c.Root().Writer, "authenticator turned off and sessions ended for %s; sign in with the password and turn it on again\n", user.Email)
+					return nil
+				},
+			},
+			{
 				Name:  "auth-events",
 				Usage: "list recent Hub authentication audit events",
 				Flags: []urfavecli.Flag{

@@ -1,3 +1,4 @@
+import { skipPassiveCheck } from "@rcooler/react-signin";
 import { type FormEvent, useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   acceptFindingsBaseline,
@@ -6,7 +7,7 @@ import {
   createDeployment,
   generateModelAnalysisFromFinding,
   ignoreFilePathFromFinding,
-  loadAuthMe,
+  loadSession,
   loadDeployments,
   loadEstateDashboard,
   loadFinding,
@@ -16,7 +17,7 @@ import {
   loadTrafficBots,
   loadTrafficIPDetail,
   loadTrafficUserAgentDetail,
-  logoutHubUser,
+  signOutHubUser,
   saveScope,
   updateTrafficIPPolicy as saveTrafficIPPolicy,
   updateBrowserAllowlistEntryStatus,
@@ -24,7 +25,7 @@ import {
   type DashboardInstanceSnapshot
 } from "../../api";
 import { buildEstateModel, type CompanyModel, type EstateModel, type InstanceModel } from "../../estate";
-import type { ApiScope, FilteredFindingsPage, FindingsQuery, FindingsRequestState, HubAuthMe, HubFinding, HubFindingSummary, InventoryOrganization, RuleDefinition } from "../../types";
+import type { ApiScope, FilteredFindingsPage, FindingsQuery, FindingsRequestState, HubFinding, HubSession, HubFindingSummary, InventoryOrganization, RuleDefinition } from "../../types";
 import { autoRefreshIntervalMs, basePath, initialFilters, severityRank } from "../config/navigation";
 import {
   buildIssueRows,
@@ -71,7 +72,7 @@ type IssueQueueScopeProgress = {
 export function useDashboardController() {
   const [scope, setScope] = useState<ApiScope>(() => loadScope());
   const [draftScope, setDraftScope] = useState<ApiScope>(() => loadScope());
-  const [auth, setAuth] = useState<HubAuthMe | null>(null);
+  const [auth, setAuth] = useState<HubSession | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState("");
   const [estate, setEstate] = useState<EstateModel>(() => buildEstateModel([]));
@@ -128,12 +129,19 @@ export function useDashboardController() {
     setAuthLoading(true);
     setAuthError("");
     try {
-      const nextAuth = await loadAuthMe(activeScope);
+      const nextAuth = await loadSession(activeScope);
       setAuth(nextAuth);
       return nextAuth;
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : String(error));
-      const fallback = { authenticated: false, auth_configured: true, requires_bootstrap: false };
+      const fallback: HubSession = {
+        authenticated: false,
+        auth_configured: true,
+        dashboard_ready: false,
+        login_configured: true,
+        setup_required: false,
+        sso: false
+      };
       setAuth(fallback);
       return fallback;
     } finally {
@@ -173,7 +181,7 @@ export function useDashboardController() {
   }, [scope.baseUrl]);
 
   useEffect(() => {
-    if (authLoading || !auth?.authenticated) {
+    if (authLoading || !auth?.dashboard_ready) {
       return;
     }
     void refresh(scope);
@@ -183,7 +191,7 @@ export function useDashboardController() {
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", refreshVisibleDashboard);
     };
-  }, [auth?.authenticated, authLoading, scope]);
+  }, [auth?.dashboard_ready, authLoading, scope]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -348,7 +356,7 @@ export function useDashboardController() {
   }, [trafficTargetSignature, trafficTimeframe]);
 
   useEffect(() => {
-    if (authLoading || !auth?.authenticated || view !== "deployments") {
+    if (authLoading || !auth?.dashboard_ready || view !== "deployments") {
       return;
     }
     let cancelled = false;
@@ -393,10 +401,10 @@ export function useDashboardController() {
     return () => {
       cancelled = true;
     };
-  }, [auth?.authenticated, authLoading, deploymentTargetSignature, lastLoadedAt, view]);
+  }, [auth?.dashboard_ready, authLoading, deploymentTargetSignature, lastLoadedAt, view]);
 
   useEffect(() => {
-    if (authLoading || !auth?.authenticated || (view !== "traffic" && view !== "bots")) {
+    if (authLoading || !auth?.dashboard_ready || (view !== "traffic" && view !== "bots")) {
       return;
     }
     const abortController = new AbortController();
@@ -455,10 +463,10 @@ export function useDashboardController() {
       });
 
     return () => abortController.abort();
-  }, [auth?.authenticated, authLoading, lastLoadedAt, trafficTargetSignature, trafficTimeframe, view]);
+  }, [auth?.dashboard_ready, authLoading, lastLoadedAt, trafficTargetSignature, trafficTimeframe, view]);
 
   useEffect(() => {
-    if (authLoading || !auth?.authenticated || view !== "issues") {
+    if (authLoading || !auth?.dashboard_ready || view !== "issues") {
       return;
     }
     const reset = issueQueueRequestKey.current !== issueQueueFilterKey;
@@ -477,7 +485,7 @@ export function useDashboardController() {
       issueQueueAbortController.current?.abort();
       issueQueueAbortController.current = null;
     };
-  }, [auth?.authenticated, authLoading, issueQueueFilterKey, issueQueueRefreshVersion, view]);
+  }, [auth?.dashboard_ready, authLoading, issueQueueFilterKey, issueQueueRefreshVersion, view]);
 
   useEffect(() => {
     if (issueQueueMatchedTotalExact && issueQueuePage >= issueQueuePageCount) {
@@ -1208,7 +1216,9 @@ export function useDashboardController() {
   async function signOut() {
     setAuthError("");
     try {
-      await logoutHubUser(scope);
+      // Without this the sign-in card could send the browser straight back through the issuer.
+      skipPassiveCheck();
+      await signOutHubUser(scope);
       setEstate(buildEstateModel([]));
       await refreshAuth(scope);
     } catch (error) {
@@ -1218,7 +1228,7 @@ export function useDashboardController() {
 
   async function handleAuthenticated() {
     const nextAuth = await refreshAuth(scope);
-    if (nextAuth.authenticated) {
+    if (nextAuth.dashboard_ready) {
       await refresh(scope);
     }
   }
@@ -1246,6 +1256,7 @@ export function useDashboardController() {
     filters,
     go,
     handleAuthenticated,
+    refreshSession: () => void refreshAuth(scope),
     inventory,
     issueQueueError,
     issueQueueKey: issueQueueFilterKey,

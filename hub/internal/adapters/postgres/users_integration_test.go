@@ -3,9 +3,11 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,130 +20,179 @@ import (
 	"github.com/rcooler/aegrail/hub/internal/ports"
 )
 
+func authResetOwner() domain.HubUser {
+	return domain.HubUser{Email: "owner@example.test", DisplayName: "Owner", AccessLevel: "owner", Status: "active",
+		PasswordHash: "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$a2V5", TwoFactorRequired: true}
+}
+
+func tokenHash(value string) []byte {
+	sum := sha256.Sum256([]byte(value))
+	return sum[:]
+}
+
 func TestHubUserRepositoryIntegration(t *testing.T) {
 	ctx := context.Background()
 	pool, cleanup := newHubUserIntegrationPool(t, ctx)
 	defer cleanup()
 	repo := NewHubUserRepository(pool)
-	now := time.Date(2026, 5, 17, 10, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 
-	user, err := repo.SaveHubUser(ctx, domain.HubUser{
-		Email:             "admin@example.test",
-		DisplayName:       "Admin",
-		AccessLevel:       "owner",
-		Status:            "active",
-		PasswordHash:      "hash",
-		PasswordSetAt:     &now,
-		TwoFactorRequired: true,
-	})
+	user, err := repo.CreateHubUser(ctx, authResetOwner())
 	if err != nil {
-		t.Fatalf("SaveHubUser returned error: %v", err)
+		t.Fatalf("CreateHubUser: %v", err)
 	}
-	if _, err := repo.SaveHubUserSession(ctx, domain.HubUserSession{
-		UserID:     user.ID,
-		TokenHash:  "session-token-hash",
-		ExpiresAt:  now.Add(time.Hour),
-		CreatedAt:  now,
-		LastSeenAt: now,
-	}); err != nil {
-		t.Fatalf("SaveHubUserSession returned error: %v", err)
+	if user.TOTPEnabled() || user.IdentityLinked || !user.HasPassword() {
+		t.Fatalf("new user = %+v", user)
 	}
-	reloaded, ok, err := repo.FindHubUserByID(ctx, user.ID)
-	if err != nil || !ok {
-		t.Fatalf("FindHubUserByID returned ok=%v err=%v", ok, err)
+	duplicate := authResetOwner()
+	duplicate.Email = "OWNER@example.test"
+	if _, err := repo.CreateHubUser(ctx, duplicate); !errors.Is(err, ports.ErrHubUserExists) {
+		t.Fatalf("duplicate email error = %v", err)
 	}
-	if reloaded.LastLoginAt == nil || !reloaded.LastLoginAt.Equal(now) {
-		t.Fatalf("LastLoginAt=%v, want %v", reloaded.LastLoginAt, now)
-	}
-	_, err = repo.SaveHubUser(ctx, domain.HubUser{
-		Email:             "ADMIN@example.test",
-		DisplayName:       "Overwrite",
-		AccessLevel:       "viewer",
-		Status:            "disabled",
-		PasswordHash:      "new-hash",
-		PasswordSetAt:     &now,
-		TwoFactorRequired: false,
-	})
-	if !errors.Is(err, ports.ErrHubUserExists) {
-		t.Fatalf("duplicate SaveHubUser err=%v, want ErrHubUserExists", err)
-	}
-	reloaded, ok, err = repo.FindHubUserByID(ctx, user.ID)
-	if err != nil || !ok {
-		t.Fatalf("FindHubUserByID after duplicate returned ok=%v err=%v", ok, err)
-	}
-	if reloaded.AccessLevel != "owner" || reloaded.Status != "active" || reloaded.PasswordHash != "hash" || !reloaded.TwoFactorRequired {
-		t.Fatalf("duplicate SaveHubUser changed existing user: %#v", reloaded)
+	if found, ok, err := repo.FindHubUserByEmail(ctx, "Owner@Example.TEST"); err != nil || !ok || found.ID != user.ID {
+		t.Fatalf("FindHubUserByEmail = %v, %v, %v", found.ID, ok, err)
 	}
 
-	started, err := repo.StartHubUserTOTP(ctx, user.ID, domain.HubUserTOTPStart{
-		PendingSecretCiphertext: "pending-secret-v1",
-		StartedAt:               now,
-	})
+	// Sessions: digest lookup, expiry, touch, delete; creating one drops the user's expired ones.
+	if err := repo.CreateHubUserSession(ctx, domain.HubUserSession{UserID: user.ID, TokenHash: tokenHash("old"), Method: domain.HubSessionMethodPassword,
+		ExpiresAt: now.Add(-time.Minute), CreatedAt: now.Add(-time.Hour), LastSeenAt: now.Add(-time.Hour)}); err != nil {
+		t.Fatalf("create old session: %v", err)
+	}
+	if err := repo.CreateHubUserSession(ctx, domain.HubUserSession{UserID: user.ID, TokenHash: tokenHash("one"), Method: domain.HubSessionMethodFederation,
+		ExpiresAt: now.Add(time.Hour), CreatedAt: now, LastSeenAt: now}); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	var sessions int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM hub_user_sessions`).Scan(&sessions); err != nil || sessions != 1 {
+		t.Fatalf("sessions = %d, %v; the expired one should be gone", sessions, err)
+	}
+	found, session, ok, err := repo.FindHubUserBySessionTokenHash(ctx, tokenHash("one"), now)
+	if err != nil || !ok || found.ID != user.ID || session.Method != domain.HubSessionMethodFederation {
+		t.Fatalf("session lookup = %v %+v %v", ok, session, err)
+	}
+	if _, _, ok, _ := repo.FindHubUserBySessionTokenHash(ctx, tokenHash("one"), now.Add(2*time.Hour)); ok {
+		t.Fatal("an expired session was found")
+	}
+	if err := repo.TouchHubUserSession(ctx, tokenHash("one"), now.Add(time.Minute)); err != nil {
+		t.Fatalf("touch: %v", err)
+	}
+
+	// Authenticator: a pending seed, a wrong token, enabling (which ends the sessions), forward-only steps.
+	if err := repo.SetPendingHubUserTOTP(ctx, user.ID, "v3:pending", tokenHash("setup"), now.Add(10*time.Minute)); err != nil {
+		t.Fatalf("SetPendingHubUserTOTP: %v", err)
+	}
+	if err := repo.EnableHubUserTOTP(ctx, user.ID, tokenHash("other"), 100, now); !errors.Is(err, ports.ErrHubTOTPSetupExpired) {
+		t.Fatalf("enable with another token error = %v", err)
+	}
+	if err := repo.EnableHubUserTOTP(ctx, user.ID, tokenHash("setup"), 100, now.Add(11*time.Minute)); !errors.Is(err, ports.ErrHubTOTPSetupExpired) {
+		t.Fatalf("enable after expiry error = %v", err)
+	}
+	if err := repo.EnableHubUserTOTP(ctx, user.ID, tokenHash("setup"), 100, now); err != nil {
+		t.Fatalf("EnableHubUserTOTP: %v", err)
+	}
+	if _, _, ok, _ := repo.FindHubUserBySessionTokenHash(ctx, tokenHash("one"), now); ok {
+		t.Fatal("turning the authenticator on kept a session")
+	}
+	totp, err := repo.FindHubUserTOTP(ctx, user.ID)
+	if err != nil || totp.SecretCiphertext != "v3:pending" || totp.EnabledAt == nil || totp.PendingTokenHash != nil || *totp.LastCounter != 100 {
+		t.Fatalf("authenticator = %+v, %v", totp, err)
+	}
+	for _, step := range []struct {
+		value int64
+		want  bool
+	}{{100, false}, {99, false}, {101, true}, {101, false}} {
+		accepted, err := repo.AcceptHubUserTOTPStep(ctx, user.ID, step.value)
+		if err != nil || accepted != step.want {
+			t.Fatalf("accept step %d = %v, %v; want %v", step.value, accepted, err, step.want)
+		}
+	}
+	if reloaded, _, _ := repo.FindHubUserByID(ctx, user.ID); !reloaded.TOTPEnabled() {
+		t.Fatal("the user does not show the authenticator as on")
+	}
+	if err := repo.DisableHubUserTOTP(ctx, user.ID); err != nil {
+		t.Fatalf("DisableHubUserTOTP: %v", err)
+	}
+	if accepted, _ := repo.AcceptHubUserTOTPStep(ctx, user.ID, 200); accepted {
+		t.Fatal("a step was accepted without an authenticator")
+	}
+
+	// Identities: one per account, one account per identity, exact pair.
+	second := authResetOwner()
+	second.Email = "second@example.test"
+	other, err := repo.CreateHubUser(ctx, second)
 	if err != nil {
-		t.Fatalf("StartHubUserTOTP returned error: %v", err)
+		t.Fatalf("create second: %v", err)
 	}
-	if started.PendingTOTPSecretCiphertext != "pending-secret-v1" {
-		t.Fatalf("pending secret = %q, want pending-secret-v1", started.PendingTOTPSecretCiphertext)
+	link := domain.HubUserIdentity{UserID: user.ID, Issuer: "https://accounts.google.com", Subject: "1234", LinkedBy: "owner", LinkedAt: now}
+	if err := repo.LinkHubUserIdentity(ctx, link); err != nil {
+		t.Fatalf("link: %v", err)
 	}
-	_, err = repo.ActivateHubUserTOTP(ctx, user.ID, domain.HubUserTOTPActivation{
-		ActiveSecretCiphertext:          "pending-secret-v1",
-		ExpectedPendingSecretCiphertext: "stale-secret",
-		EnrolledAt:                      now.Add(time.Minute),
-	})
-	if !errors.Is(err, ports.ErrHubTOTPChanged) {
-		t.Fatalf("stale ActivateHubUserTOTP err=%v, want ErrHubTOTPChanged", err)
+	for name, conflict := range map[string]domain.HubUserIdentity{
+		"same account":  {UserID: user.ID, Issuer: link.Issuer, Subject: "5678", LinkedBy: "owner", LinkedAt: now},
+		"same identity": {UserID: other.ID, Issuer: link.Issuer, Subject: "1234", LinkedBy: "owner", LinkedAt: now},
+	} {
+		if err := repo.LinkHubUserIdentity(ctx, conflict); !errors.Is(err, ports.ErrHubIdentityConflict) {
+			t.Fatalf("%s: error = %v, want conflict", name, err)
+		}
 	}
-	activated, err := repo.ActivateHubUserTOTP(ctx, user.ID, domain.HubUserTOTPActivation{
-		ActiveSecretCiphertext:          "pending-secret-v1",
-		ExpectedPendingSecretCiphertext: "pending-secret-v1",
-		EnrolledAt:                      now.Add(time.Minute),
-	})
-	if err != nil {
-		t.Fatalf("ActivateHubUserTOTP returned error: %v", err)
+	if byIdentity, ok, err := repo.FindHubUserByIdentity(ctx, link.Issuer, "1234"); err != nil || !ok || byIdentity.ID != user.ID || !byIdentity.IdentityLinked {
+		t.Fatalf("FindHubUserByIdentity = %+v, %v, %v", byIdentity, ok, err)
 	}
-	if !activated.TwoFactorEnabled || activated.PendingTOTPSecretCiphertext != "" {
-		t.Fatalf("activated user = %#v, want enabled 2FA and cleared pending secret", activated)
+	if _, ok, _ := repo.FindHubUserByIdentity(ctx, "accounts.google.com", "1234"); ok {
+		t.Fatal("an issuer spelled differently matched")
+	}
+	if removed, err := repo.UnlinkHubUserIdentity(ctx, user.ID); err != nil || !removed {
+		t.Fatalf("unlink = %v, %v", removed, err)
+	}
+	if removed, _ := repo.UnlinkHubUserIdentity(ctx, user.ID); removed {
+		t.Fatal("a second unlink removed something")
+	}
+
+	// Lockout and the login record.
+	var locked bool
+	for range 3 {
+		if _, locked, err = repo.RegisterHubLoginFailure(ctx, user.ID, now, 3, 15*time.Minute); err != nil {
+			t.Fatalf("RegisterHubLoginFailure: %v", err)
+		}
+	}
+	if !locked {
+		t.Fatal("three failures with threshold three did not lock")
+	}
+	if err := repo.RecordHubLogin(ctx, user.ID, now.Add(time.Hour)); err != nil {
+		t.Fatalf("RecordHubLogin: %v", err)
+	}
+	reloaded, _, _ := repo.FindHubUserByID(ctx, user.ID)
+	if reloaded.FailedLoginAttempts != 0 || reloaded.LockedUntil != nil || reloaded.LastLoginAt == nil || !reloaded.LastLoginAt.Equal(now.Add(time.Hour)) {
+		t.Fatalf("after login = %+v", reloaded)
+	}
+
+	if err := repo.SaveHubAuthEvent(ctx, domain.HubAuthEvent{UserID: user.ID, EmailNormalized: user.Email, Event: "federation_sign_in", RemoteIP: "192.0.2.1", CreatedAt: now}); err != nil {
+		t.Fatalf("SaveHubAuthEvent with a new event name: %v", err)
 	}
 }
 
-func TestHubUserRepositoryBootstrapLockIntegration(t *testing.T) {
+func TestCreateFirstHubUserIsOneOwnerIntegration(t *testing.T) {
 	ctx := context.Background()
 	pool, cleanup := newHubUserIntegrationPool(t, ctx)
 	defer cleanup()
 	repo := NewHubUserRepository(pool)
-	now := time.Date(2026, 5, 17, 11, 0, 0, 0, time.UTC)
 
 	var created atomic.Int32
 	var wg sync.WaitGroup
-	start := make(chan struct{})
-	for range 8 {
+	for i := range 8 {
 		wg.Go(func() {
-			<-start
-			_, didCreate, err := repo.CreateBootstrapHubUser(ctx, domain.HubUser{
-				Email:             "owner@example.test",
-				DisplayName:       "Owner",
-				PasswordHash:      "hash",
-				PasswordSetAt:     &now,
-				TwoFactorRequired: true,
-			})
-			if err != nil {
-				t.Errorf("CreateBootstrapHubUser returned error: %v", err)
-				return
-			}
-			if didCreate {
+			user := authResetOwner()
+			user.Email = "owner" + string(rune('a'+i)) + "@example.test"
+			if _, ok, err := repo.CreateFirstHubUser(ctx, user); err != nil {
+				t.Errorf("CreateFirstHubUser: %v", err)
+			} else if ok {
 				created.Add(1)
 			}
 		})
 	}
-	close(start)
 	wg.Wait()
-
-	count, err := repo.CountHubUsers(ctx)
-	if err != nil {
-		t.Fatalf("CountHubUsers returned error: %v", err)
-	}
-	if count != 1 || created.Load() != 1 {
-		t.Fatalf("count=%d created=%d, want exactly one bootstrap owner", count, created.Load())
+	if count, _ := repo.CountHubUsers(ctx); created.Load() != 1 || count != 1 {
+		t.Fatalf("created = %d, users = %d; want one", created.Load(), count)
 	}
 }
 
@@ -150,62 +201,42 @@ func TestHubUserRepositoryProtectsLastOwnerIntegration(t *testing.T) {
 	pool, cleanup := newHubUserIntegrationPool(t, ctx)
 	defer cleanup()
 	repo := NewHubUserRepository(pool)
-	now := time.Date(2026, 5, 17, 12, 0, 0, 0, time.UTC)
 
-	owner, err := repo.SaveHubUser(ctx, domain.HubUser{
-		Email:             "owner@example.test",
-		DisplayName:       "Owner",
-		AccessLevel:       "owner",
-		Status:            "active",
-		PasswordHash:      "hash",
-		PasswordSetAt:     &now,
-		TwoFactorRequired: true,
-	})
+	first, err := repo.CreateHubUser(ctx, authResetOwner())
 	if err != nil {
-		t.Fatalf("SaveHubUser owner returned error: %v", err)
+		t.Fatalf("create first: %v", err)
 	}
-	_, err = repo.UpdateHubUser(ctx, owner.ID, domain.HubUserUpdate{
-		DisplayName:       "Owner",
-		AccessLevel:       "admin",
-		Status:            "active",
-		TwoFactorRequired: true,
-	})
-	if !errors.Is(err, ports.ErrHubLastOwner) {
-		t.Fatalf("downgrade last owner err=%v, want ErrHubLastOwner", err)
+	if _, err := repo.UpdateHubUser(ctx, first.ID, domain.HubUserUpdate{AccessLevel: "admin", Status: "active"}); !errors.Is(err, ports.ErrHubLastOwner) {
+		t.Fatalf("downgrade last owner error = %v", err)
 	}
-	if _, err := repo.DeleteHubUser(ctx, owner.ID); !errors.Is(err, ports.ErrHubLastOwner) {
-		t.Fatalf("delete last owner err=%v, want ErrHubLastOwner", err)
+	if _, err := repo.DeleteHubUser(ctx, first.ID); !errors.Is(err, ports.ErrHubLastOwner) {
+		t.Fatalf("delete last owner error = %v", err)
 	}
-
-	secondOwner, err := repo.SaveHubUser(ctx, domain.HubUser{
-		Email:             "owner2@example.test",
-		DisplayName:       "Second Owner",
-		AccessLevel:       "owner",
-		Status:            "active",
-		PasswordHash:      "hash",
-		PasswordSetAt:     &now,
-		TwoFactorRequired: true,
-	})
+	second := authResetOwner()
+	second.Email = "second@example.test"
+	other, err := repo.CreateHubUser(ctx, second)
 	if err != nil {
-		t.Fatalf("SaveHubUser second owner returned error: %v", err)
+		t.Fatalf("create second: %v", err)
 	}
-	updated, err := repo.UpdateHubUser(ctx, owner.ID, domain.HubUserUpdate{
-		DisplayName:       "Former Owner",
-		AccessLevel:       "admin",
-		Status:            "active",
-		TwoFactorRequired: true,
-	})
-	if err != nil {
-		t.Fatalf("downgrade with second owner returned error: %v", err)
+	if err := repo.CreateHubUserSession(ctx, domain.HubUserSession{UserID: first.ID, TokenHash: tokenHash("first"), Method: domain.HubSessionMethodPassword,
+		ExpiresAt: time.Now().Add(time.Hour), CreatedAt: time.Now(), LastSeenAt: time.Now()}); err != nil {
+		t.Fatalf("create session: %v", err)
 	}
-	if updated.AccessLevel != "admin" {
-		t.Fatalf("updated access level = %q, want admin", updated.AccessLevel)
+	if _, err := repo.UpdateHubUser(ctx, first.ID, domain.HubUserUpdate{AccessLevel: "owner", Status: "disabled"}); err != nil {
+		t.Fatalf("disable first owner: %v", err)
 	}
-	if _, err := repo.DeleteHubUser(ctx, secondOwner.ID); !errors.Is(err, ports.ErrHubLastOwner) {
-		t.Fatalf("delete remaining owner err=%v, want ErrHubLastOwner", err)
+	if _, _, ok, _ := repo.FindHubUserBySessionTokenHash(ctx, tokenHash("first"), time.Now()); ok {
+		t.Fatal("a disabled account kept its session")
+	}
+	if remaining, err := repo.DeleteHubUser(ctx, first.ID); err != nil || remaining != 1 {
+		t.Fatalf("delete disabled owner = %d, %v", remaining, err)
+	}
+	if _, err := repo.DeleteHubUser(ctx, other.ID); !errors.Is(err, ports.ErrHubLastOwner) {
+		t.Fatalf("delete remaining owner error = %v", err)
 	}
 }
 
+// newHubUserIntegrationPool migrates a fresh schema with the project migrations and connects to it.
 func newHubUserIntegrationPool(t *testing.T, ctx context.Context) (*pgxpool.Pool, func()) {
 	t.Helper()
 	databaseURL := strings.TrimSpace(os.Getenv("AEGRAIL_TEST_POSTGRES_URL"))
@@ -222,34 +253,36 @@ func newHubUserIntegrationPool(t *testing.T, ctx context.Context) (*pgxpool.Pool
 		adminPool.Close()
 		t.Fatalf("create test schema: %v", err)
 	}
+	drop := func() {
+		_, _ = adminPool.Exec(context.Background(), "DROP SCHEMA "+schemaIdent+" CASCADE")
+		adminPool.Close()
+	}
+	migrator := NewMigrator(withMigrationSearchPath(t, databaseURL, schema), filepath.Join("..", "..", "..", "migrations"))
+	if err := migrator.Up(ctx); err != nil {
+		drop()
+		t.Fatalf("migrate test schema: %v", err)
+	}
+	pool, err := newSchemaPool(ctx, databaseURL, schema)
+	if err != nil {
+		drop()
+		t.Fatalf("connect test pool: %v", err)
+	}
+	return pool, func() {
+		pool.Close()
+		drop()
+	}
+}
 
+func newSchemaPool(ctx context.Context, databaseURL string, schema string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
-		_, _ = adminPool.Exec(ctx, "DROP SCHEMA "+schemaIdent+" CASCADE")
-		adminPool.Close()
-		t.Fatalf("parse postgres url: %v", err)
+		return nil, err
 	}
 	if cfg.ConnConfig.RuntimeParams == nil {
 		cfg.ConnConfig.RuntimeParams = map[string]string{}
 	}
-	cfg.ConnConfig.RuntimeParams["search_path"] = schema
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		_, _ = adminPool.Exec(ctx, "DROP SCHEMA "+schemaIdent+" CASCADE")
-		adminPool.Close()
-		t.Fatalf("connect test pool: %v", err)
-	}
-	if _, err := pool.Exec(ctx, hubUserIntegrationSchemaSQL); err != nil {
-		pool.Close()
-		_, _ = adminPool.Exec(ctx, "DROP SCHEMA "+schemaIdent+" CASCADE")
-		adminPool.Close()
-		t.Fatalf("create hub user test schema: %v", err)
-	}
-	return pool, func() {
-		pool.Close()
-		_, _ = adminPool.Exec(context.Background(), "DROP SCHEMA "+schemaIdent+" CASCADE")
-		adminPool.Close()
-	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
+	return pgxpool.NewWithConfig(ctx, cfg)
 }
 
 func randomHexForTest(t *testing.T, bytesLen int) string {
@@ -260,42 +293,3 @@ func randomHexForTest(t *testing.T, bytesLen int) string {
 	}
 	return hex.EncodeToString(buf)
 }
-
-const hubUserIntegrationSchemaSQL = `
-CREATE SEQUENCE hub_user_test_ids;
-
-CREATE TABLE hub_users (
-	id uuid PRIMARY KEY DEFAULT (lpad(to_hex(nextval('hub_user_test_ids')), 32, '0'))::uuid,
-	email text NOT NULL,
-	display_name text NOT NULL DEFAULT '',
-	access_level text NOT NULL DEFAULT 'viewer',
-	status text NOT NULL DEFAULT 'active',
-	password_hash text NOT NULL DEFAULT '',
-	password_set_at timestamptz,
-	two_factor_required boolean NOT NULL DEFAULT true,
-	two_factor_enabled boolean NOT NULL DEFAULT false,
-	totp_secret_ciphertext text NOT NULL DEFAULT '',
-	totp_enrolled_at timestamptz,
-	pending_totp_secret_ciphertext text NOT NULL DEFAULT '',
-	pending_totp_started_at timestamptz,
-	last_login_at timestamptz,
-	failed_login_attempts integer NOT NULL DEFAULT 0,
-	locked_until timestamptz,
-	created_at timestamptz NOT NULL DEFAULT now(),
-	updated_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE UNIQUE INDEX hub_users_email_lower_idx ON hub_users (lower(email));
-
-CREATE TABLE hub_user_sessions (
-	id uuid PRIMARY KEY DEFAULT (lpad(to_hex(nextval('hub_user_test_ids')), 32, '0'))::uuid,
-	user_id uuid NOT NULL REFERENCES hub_users(id) ON DELETE CASCADE,
-	token_hash text NOT NULL,
-	expires_at timestamptz NOT NULL,
-	revoked_at timestamptz,
-	created_at timestamptz NOT NULL DEFAULT now(),
-	last_seen_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE UNIQUE INDEX hub_user_sessions_token_hash_idx ON hub_user_sessions (token_hash);
-`

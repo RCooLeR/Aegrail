@@ -402,29 +402,26 @@ export type HubUser = {
   status: string;
   two_factor_required: boolean;
   two_factor_enabled: boolean;
-  two_factor_pending?: boolean;
   totp_enrolled_at?: string;
-  pending_totp_started_at?: string;
+  has_password: boolean;
+  identity_linked: boolean;
   last_login_at?: string;
   created_at: string;
   updated_at: string;
 };
 
-export type HubAuthMe = {
+/** GET /api/v1/session: the shared sign-in answer plus what the dashboard needs. */
+export type HubSession = {
   authenticated: boolean;
+  login_configured: boolean;
+  sso: boolean;
   auth_configured: boolean;
-  csrf_token?: string;
-  dashboard_ready?: boolean;
+  setup_required: boolean;
   protocol?: string;
-  requires_bootstrap: boolean;
-  totp_setup_required?: boolean;
+  csrf_token?: string;
+  dashboard_ready: boolean;
+  session_method?: "password" | "federation";
   user?: HubUser;
-};
-
-export type HubUserTOTPEnrollment = {
-  otpauth_url: string;
-  qr_code_data_url: string;
-  secret: string;
 };
 
 export type PushNotificationConfig = {

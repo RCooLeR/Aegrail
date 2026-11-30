@@ -35,8 +35,10 @@ type Hub struct {
 	backgroundError            func(error)
 	usersExistMu               sync.RWMutex
 	usersExist                 bool
-	totpReplayMu               sync.Mutex
-	totpReplay                 map[totpReplayKey]time.Time
+	passwordChecks             chan struct{}
+	dummyHashOnce              sync.Once
+	dummyHash                  string
+	dummyHashErr               error
 	notificationErrorMu        sync.Mutex
 	notificationErrorLast      map[string]time.Time
 	correlationRunMu           sync.Mutex
@@ -88,7 +90,7 @@ func New(deps Dependencies) *Hub {
 		notificationOutbox:    deps.NotificationOutbox,
 		userSecretKey:         strings.TrimSpace(deps.UserSecretKey),
 		backgroundError:       deps.BackgroundError,
-		totpReplay:            map[totpReplayKey]time.Time{},
+		passwordChecks:        make(chan struct{}, maxPasswordChecks),
 		notificationErrorLast: map[string]time.Time{},
 		correlationRuns:       map[string]*autoCorrelationRunState{},
 	}

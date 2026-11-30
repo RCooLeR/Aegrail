@@ -142,6 +142,8 @@ hub rules list
 hub rules evaluate
   --fail-on-mismatch type=bool default=false
 hub users
+hub users reset-authenticator
+  --email type=string default= required
 hub users auth-events
   --email type=string default=
   --since type=duration default=24h0m0s

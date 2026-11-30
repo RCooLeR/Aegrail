@@ -244,8 +244,11 @@ func hubServeCommand(meta domain.AppMeta) *urfavecli.Command {
 				}
 			}
 
-			addr := c.String("addr")
-			handler := httpadapter.NewHubRouter(meta, container.Hub, httpadapter.HubOptions{
+			signIn, err := bootstrap.NewFederation(container.Config)
+			if err != nil {
+				return err
+			}
+			routerOptions := httpadapter.HubOptions{
 				WirePrivateKey:      container.Config.Hub.WirePrivateKey,
 				WireTimestampSkew:   c.Duration("wire-timestamp-skew"),
 				DashboardDir:        c.String("dashboard-dir"),
@@ -254,7 +257,17 @@ func hubServeCommand(meta domain.AppMeta) *urfavecli.Command {
 				TrustedProxyCIDRs:   container.Config.Hub.TrustedProxyCIDRs,
 				HealthCheck:         container.HealthCheck,
 				IngestDebugLog:      ingestDebugLog,
-			})
+				Logger:              &container.Logger,
+			}
+			if signIn != nil {
+				routerOptions.Federation, routerOptions.PublicURL = signIn.Flow, signIn.PublicURL
+				container.Logger.Info().Str("issuer", signIn.Issuer).Msg("single sign-on enabled")
+			}
+			if exists, err := container.Hub.HubUsersExist(ctx); err == nil && !exists {
+				container.Logger.Warn().Msg("no dashboard account exists: the first visit to the dashboard creates the owner")
+			}
+			addr := c.String("addr")
+			handler := httpadapter.NewHubRouter(meta, container.Hub, routerOptions)
 			server := newHubHTTPServer(addr, handler)
 			return runHubHTTPServer(ctx, server, container.Logger, container.Hub.WaitForWorkers)
 		},

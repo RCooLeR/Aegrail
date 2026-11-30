@@ -482,48 +482,18 @@
   flex-direction: column;
   gap: 4px;
 }
-.inventory-tree small,
-.totp small {
+.inventory-tree small {
   color: var(--mu);
   font-size: 13px;
 }
 
-/* The sign-in screen: one card in the middle of the page. */
-.auth {
-  justify-content: center;
-  align-items: flex-start;
-  padding: 8vh 16px 40px;
+/* The sign-in screens are web-kit's (signin.css); the owner who still has to turn the authenticator
+   on gets the security panel in a wider card. */
+.si.si-setup {
+  max-width: 680px;
 }
-.auth-card {
-  width: min(440px, 100%);
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-.auth-brand {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-.auth-brand .word {
-  font-family: Manrope, Inter, sans-serif;
-  font-weight: 800;
-  font-size: 32px;
-  letter-spacing: -0.035em;
-  line-height: 1;
-}
-.totp {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-}
-.totp img {
-  width: 200px;
-  height: 200px;
-  border-radius: 12px;
-  background: #ffffff;
-  padding: 8px;
+.si .brand .logo {
+  flex: none;
 }
 
 @media (max-width: 760px) {
