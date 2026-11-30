@@ -31,8 +31,8 @@ RUN --mount=type=cache,id=aegrail-go-mod,target=/go/pkg/mod,sharing=locked \
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
 WORKDIR /app
 COPY --link --from=hub-build /out/aegrail-hub /usr/local/bin/aegrail-hub
-COPY --link --from=hub-build /src/hub/migrations /app/migrations
-COPY --link --from=dashboard-build /src/dashboard/dist /app/dashboard
+COPY --link --chmod=a=rX --from=hub-build /src/hub/migrations /app/migrations
+COPY --link --chmod=a=rX --from=dashboard-build /src/dashboard/dist /app/dashboard
 
 ENV AEGRAIL_HTTP_ADDR=0.0.0.0:8787
 ENV AEGRAIL_DATA_DIR=/var/lib/aegrail/hub
