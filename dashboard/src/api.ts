@@ -6,14 +6,13 @@ import type {
   DashboardData,
   FilteredFindingsPage,
   FindingsQuery,
-  HubAuthMe,
+  HubSession,
   Deployment,
   FindingsRequestState,
   HubFinding,
   HubFindingSummary,
   HubHealth,
   HubUser,
-  HubUserTOTPEnrollment,
   InventoryEnvironment,
   InventoryOrganization,
   InventoryProject,
@@ -35,6 +34,7 @@ import type {
   TrafficUserAgentDetail
 } from "./types";
 import type { TrafficTimeRange } from "./dashboard/types";
+import { ApiError, createClient, type Client } from "@rcooler/http";
 
 type ApiEnvelope<T> = Record<string, unknown> & T;
 
@@ -193,65 +193,64 @@ async function apiDelete<T>(scope: ApiScope, path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
-export class MFARequiredError extends Error {
-  constructor() {
-    super("mfa required");
-    this.name = "MFARequiredError";
+/**
+ * Adds the dashboard protocol header to every call and the CSRF token to every change, so the
+ * shared sign-in components (@rcooler/react-signin) talk to the Hub like the rest of the dashboard.
+ */
+const dashboardFetch: typeof fetch = (input, init = {}) => {
+  const headers = new Headers(init.headers);
+  headers.set("Accept", "application/json");
+  headers.set("X-Aegrail-Dashboard-Protocol", dashboardProtocol);
+  const method = (init.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && dashboardCSRFToken) {
+    headers.set("X-Aegrail-CSRF", dashboardCSRFToken);
   }
+  return fetch(input, { ...init, headers });
+};
+
+const signInClients = new Map<string, Client>();
+
+/** The @rcooler/http client of the sign-in API on the Hub of this scope. */
+export function signInClient(scope: ApiScope): Client {
+  const baseUrl = joinUrl(scope, "/api/v1");
+  let client = signInClients.get(baseUrl);
+  if (!client) {
+    client = createClient({ baseUrl, credentials: "include", fetch: dashboardFetch });
+    signInClients.set(baseUrl, client);
+  }
+  return client;
 }
 
-export async function loadAuthMe(scope: ApiScope) {
-  const body = await apiGet<HubAuthMe>(scope, "/api/v1/auth/me");
-  rememberDashboardProtocol(body);
-  return body;
+const sessionSchema = {
+  safeParse(value: unknown) {
+    const body = value as Partial<HubSession> | null;
+    return body && typeof body === "object" && typeof body.authenticated === "boolean"
+      ? { success: true as const, data: body as HubSession }
+      : { success: false as const, error: "not a session answer" };
+  }
+};
+
+/** GET /api/v1/session: who is signed in, and whether the first visit still has to set the Hub up. */
+export async function loadSession(scope: ApiScope) {
+  const session = await signInClient(scope).request(sessionSchema, "GET", "/session");
+  dashboardCSRFToken = session.csrf_token ?? "";
+  return session;
 }
 
-export async function loginHubUser(
-  scope: ApiScope,
-  input: {
-    email: string;
-    password: string;
-    totp_code?: string;
-  }
-) {
-  const response = await fetch(joinUrl(scope, "/api/v1/auth/login"), {
-    body: JSON.stringify(input),
-    credentials: "include",
-    headers: {
-      ...dashboardHeaders(),
-      "Content-Type": "application/json"
-    },
-    method: "POST"
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    try {
-      const body = JSON.parse(text) as { mfa_required?: boolean };
-      if (body.mfa_required) {
-        throw new MFARequiredError();
-      }
-    } catch (error) {
-      if (error instanceof MFARequiredError) {
-        throw error;
-      }
-    }
-    throw new Error(text || `${response.status} ${response.statusText}`);
-  }
-  const body = (await response.json()) as ApiEnvelope<{
-    csrf_token?: string;
-    dashboard_ready?: boolean;
-    expires_at: string;
-    totp_setup_required?: boolean;
-    user: HubUser;
-  }>;
-  rememberDashboardProtocol(body);
-  return body;
+/** POST /api/v1/setup: the first visit creates the owner and signs it in. */
+export async function setUpHub(scope: ApiScope, input: { email: string; display_name: string; password: string }) {
+  await signInClient(scope).send("POST", "/setup", { body: input });
 }
 
-export async function logoutHubUser(scope: ApiScope) {
-  const body = await apiPost<ApiEnvelope<{ ok: boolean }>>(scope, "/api/v1/auth/logout", {});
+/** DELETE /api/v1/session. */
+export async function signOutHubUser(scope: ApiScope) {
+  await signInClient(scope).send("DELETE", "/session");
   dashboardCSRFToken = "";
-  return body;
+}
+
+/** The server's code of a failed sign-in call, such as "setup_done". */
+export function signInErrorCode(error: unknown): string {
+  return error instanceof ApiError ? error.code : "unknown";
 }
 
 async function state<T>(request: Promise<T>, fallback: T): Promise<RequestState<T>> {
@@ -867,39 +866,8 @@ export async function updateHubUser(
   ).then((body) => body.user);
 }
 
-export async function startHubUserTOTP(scope: ApiScope, user: HubUser) {
-  return apiPost<ApiEnvelope<{ enrollment: HubUserTOTPEnrollment; user: HubUser }>>(
-    scope,
-    `/api/v1/access/users/${encodeURIComponent(user.id)}/totp/start`,
-    { issuer: "Aegrail" }
-  ).then((body) => body);
-}
-
-export async function startCurrentHubUserTOTP(scope: ApiScope) {
-  return apiPost<ApiEnvelope<{ enrollment: HubUserTOTPEnrollment; user: HubUser }>>(
-    scope,
-    "/api/v1/auth/totp/start",
-    { issuer: "Aegrail" }
-  ).then((body) => body);
-}
-
-export async function verifyHubUserTOTP(scope: ApiScope, user: HubUser, code: string) {
-  return apiPost<ApiEnvelope<{ user: HubUser }>>(
-    scope,
-    `/api/v1/access/users/${encodeURIComponent(user.id)}/totp/verify`,
-    { code }
-  ).then((body) => body.user);
-}
-
-export async function verifyCurrentHubUserTOTP(scope: ApiScope, code: string) {
-  return apiPost<ApiEnvelope<{ user: HubUser }>>(
-    scope,
-    "/api/v1/auth/totp/verify",
-    { code }
-  ).then((body) => body.user);
-}
-
-export async function disableHubUserTOTP(scope: ApiScope, user: HubUser) {
+/** Turns a user's authenticator off and signs the account out everywhere, for a lost phone. */
+export async function resetHubUserAuthenticator(scope: ApiScope, user: HubUser) {
   return apiDelete<ApiEnvelope<{ user: HubUser }>>(
     scope,
     `/api/v1/access/users/${encodeURIComponent(user.id)}/totp`

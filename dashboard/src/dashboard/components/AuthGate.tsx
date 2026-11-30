@@ -1,202 +1,206 @@
+// Everything before the dashboard: the first-visit setup of a Hub without accounts, web-kit's
+// shared sign-in card (password, authenticator code, Sign in with Google), and the security panel
+// for an owner who still has to turn the authenticator app on.
+import {
+  defaultSecurityLabels,
+  defaultSignInLabels,
+  SecurityPanel,
+  SignInCard,
+  type SecurityLabels,
+  type SignInLabels
+} from "@rcooler/react-signin";
 import { Button, Card, Field, Input, cx, useTheme } from "@rcooler/react-ui";
 import { type FormEvent, type ReactNode, useState } from "react";
-import { createHubUser, loginHubUser, MFARequiredError, startCurrentHubUserTOTP, verifyCurrentHubUserTOTP } from "../../api";
-import type { ApiScope, HubAuthMe, HubUserTOTPEnrollment } from "../../types";
+import { setUpHub, signInClient, signInErrorCode } from "../../api";
+import type { ApiScope, HubSession } from "../../types";
 import { themeStorageKey } from "../config/navigation";
 import { AegrailMarkFull } from "./AegrailMark";
 import { InlineAlert, TextInput } from "./common";
 import { Spinner, UiIcon } from "./UiIcon";
 
+/** The shared texts in Aegrail's words: single sign-on is Google, accounts come from an admin. */
+export const aegrailSignInLabels: SignInLabels = {
+  ...defaultSignInLabels,
+  login: "Email",
+  sso: "Sign in with Google",
+  ssoUnavailable: "Google sign-in is unavailable",
+  ssoFailedTitle: "Could not sign in with Google",
+  ssoFailedText:
+    "If your Google account is not linked here yet, sign in with your password and link it under Settings, Sign-in security. The same email links nothing.",
+  outageTitle: "Google is not answering",
+  outageText: "Password sign-in works as always. The Google button comes back once Google answers.",
+  notConfiguredText: "An admin sets the password on the Users page.",
+  resetHint: "An admin turns it off on the Users page, or on the server with hub users reset-authenticator.",
+  footNote: "Accounts are created by an admin."
+};
+
+export const aegrailSecurityLabels: SecurityLabels = {
+  ...defaultSecurityLabels,
+  notAvailable: "The authenticator needs AEGRAIL_HUB_USER_SECRET on the Hub and a password on the account.",
+  ssoTitle: "Google account",
+  ssoIntro: "Sign in with the “Sign in with Google” button.",
+  linkIntro:
+    "Press “Link” and sign in to Google: this account is linked to exactly the Google account you sign in with there. The same email links nothing.",
+  link: "Link Google account",
+  ssoAccount: "Google account",
+  ssoDownNote: "When Google is unavailable, sign in with your password and code as before.",
+  linkDone: "The Google account is linked.",
+  linkFailed: "The Google account was not linked. Try again.",
+  linkConflict: "This Google account is already linked to another account here.",
+  ssoOutage: "Google is not answering. Try again later.",
+  onlySignIn: "Google is this account's only way to sign in, so it stays linked."
+};
+
 export function AuthGate({
   auth,
   error,
   loading,
+  notice,
   onAuthenticated,
+  onSessionEnded,
   scope
 }: {
-  auth: HubAuthMe | null;
+  auth: HubSession | null;
   error: string;
   loading: boolean;
+  notice?: "authenticator_on";
   onAuthenticated: () => Promise<void>;
+  onSessionEnded: (reason: "authenticator_on" | "signed_out") => void;
   scope: ApiScope;
 }) {
-  const requiresBootstrap = Boolean(auth?.requires_bootstrap);
+  const [theme, setTheme] = useTheme(themeStorageKey);
+  const client = signInClient(scope);
+  const page = (children: ReactNode) => <div className={cx("app si-page", theme === "light" && "light")}>{children}</div>;
+  const themeSwitch = (
+    <Button
+      variant="ghost"
+      square
+      icon="sun"
+      on={theme === "light"}
+      aria-label="Light theme"
+      aria-pressed={theme === "light"}
+      onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+    />
+  );
+  // The master mark file for the theme with the name beside it: no glyph tile, no subtitle.
+  const brand = (
+    <div className="brand">
+      <AegrailMarkFull dark={theme !== "light"} size={44} />
+      <div className="bn grow">Aegrail</div>
+    </div>
+  );
+
+  if (loading && !auth) {
+    return page(<Spinner />);
+  }
+  if (auth?.setup_required) {
+    return page(<SetupCard brand={brand} controls={themeSwitch} onDone={onAuthenticated} scope={scope} />);
+  }
+  if (auth?.authenticated && !auth.dashboard_ready) {
+    return page(
+      <Card className="si si-setup">
+        {brand}
+        <div className="stack">
+          <h1 className="h1">Turn the authenticator on</h1>
+          <p className="mu">
+            The owner account signs in with a password and a code from an authenticator app. Turn it on to open the dashboard; afterwards you sign in once
+            more with your password and the first code.
+          </p>
+        </div>
+        <SecurityPanel
+          client={client}
+          appName="Aegrail"
+          intro={auth.user?.email}
+          labels={aegrailSecurityLabels}
+          onSessionEnded={onSessionEnded}
+        />
+      </Card>
+    );
+  }
+  return page(
+    <>
+      {error && !auth && <InlineAlert message={error} />}
+      <SignInCard
+        client={client}
+        account
+        brand={brand}
+        controls={themeSwitch}
+        labels={aegrailSignInLabels}
+        passiveCheck={false}
+        {...(notice ? { notice } : {})}
+        onSignedIn={() => void onAuthenticated()}
+      />
+    </>
+  );
+}
+
+const setupProblems: Record<string, string> = {
+  setup_done: "The Hub is already set up. Sign in instead.",
+  too_many_attempts: "Too many attempts. Try again in a few minutes.",
+  bad_request: "The Hub refused the request. Reload the page and try again."
+};
+
+/** The first visit of a Hub without accounts: the first account becomes the owner. */
+function SetupCard({ brand, controls, onDone, scope }: { brand: ReactNode; controls: ReactNode; onDone: () => Promise<void>; scope: ApiScope }) {
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
-  const [totpCode, setTotpCode] = useState("");
-  const [mfaRequired, setMFARequired] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState("");
-  const [enrollment, setEnrollment] = useState<HubUserTOTPEnrollment | null>(null);
-  const [setupCode, setSetupCode] = useState("");
-
-  const [theme] = useTheme(themeStorageKey);
-  const needsTOTPSetup = Boolean(auth?.authenticated && auth.totp_setup_required && auth.user);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSubmitting(true);
-    setFormError("");
+    setBusy(true);
+    setProblem("");
     try {
-      if (requiresBootstrap) {
-        await createHubUser(scope, {
-          access_level: "owner",
-          display_name: displayName,
-          email,
-          password,
-          status: "active",
-          two_factor_required: true
-        });
+      await setUpHub(scope, { email, display_name: displayName, password });
+      await onDone();
+    } catch (caught) {
+      const code = signInErrorCode(caught);
+      if (code === "setup_done") {
+        await onDone();
       }
-      await loginHubUser(scope, { email, password, totp_code: totpCode });
-      setMFARequired(false);
-      await onAuthenticated();
-    } catch (caught) {
-      if (caught instanceof MFARequiredError) {
-        setMFARequired(true);
-        setFormError("Enter your 2FA code to finish signing in.");
-      } else {
-        setFormError(caught instanceof Error ? caught.message : String(caught));
-      }
+      setProblem(code === "invalid_input"
+        ? "Check the email and use a password of at least 12 characters."
+        : setupProblems[code] ?? "The Hub could not create the account. Try again in a minute.");
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   }
 
-  async function startTOTPSetup() {
-    setSubmitting(true);
-    setFormError("");
-    try {
-      const result = await startCurrentHubUserTOTP(scope);
-      setEnrollment(result.enrollment);
-    } catch (caught) {
-      setFormError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function verifyTOTPSetup(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSubmitting(true);
-    setFormError("");
-    try {
-      await verifyCurrentHubUserTOTP(scope, setupCode);
-      setEnrollment(null);
-      setSetupCode("");
-      await onAuthenticated();
-    } catch (caught) {
-      setFormError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  const busy = loading || submitting;
-  const brand = (
-    <div className="auth-brand">
-      <AegrailMarkFull dark={theme !== "light"} size={56} />
-      <span className="word">Aegrail</span>
-    </div>
-  );
-  const frame = (children: ReactNode) => (
-    <div className={cx("app auth", theme === "light" && "light")}>
-      <main className="auth-card">
-        {brand}
-        <Card>
-          <div className="form">{children}</div>
-        </Card>
-      </main>
-    </div>
-  );
-  const codeField = (value: string, onChange: (value: string) => void, required: boolean) => (
-    <Field label="2FA code">
-      {(control) => (
-        <Input
-          {...control}
-          autoComplete="one-time-code"
-          inputMode="numeric"
-          maxLength={8}
-          placeholder="123456"
-          required={required}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      )}
-    </Field>
-  );
-
-  if (needsTOTPSetup) {
-    return frame(
-      <>
+  return (
+    <Card className="si">
+      {brand}
+      <form className="form si-form" onSubmit={(event) => void submit(event)}>
         <div>
-          <div className="mu sm b">2FA required</div>
-          <h1 className="h1">Secure this dashboard</h1>
+          <h1 className="h1">Set up Aegrail</h1>
+          <p className="mu">No account exists yet. The account you create now becomes the owner; you turn its authenticator app on next.</p>
         </div>
-        <p className="mu" style={{ margin: 0 }}>Aegrail requires an authenticator app before dashboard access is unlocked.</p>
-        {!enrollment ? (
-          <Button variant="primary" disabled={busy} onClick={startTOTPSetup}>
-            {busy ? <Spinner /> : <UiIcon name="key" />}
-            Generate QR code
-          </Button>
-        ) : (
-          <form className="form" onSubmit={verifyTOTPSetup}>
-            <div className="totp">
-              <img src={enrollment.qr_code_data_url} alt="2FA QR code" />
-              <details>
-                <summary>Cannot scan? Show secret</summary>
-                <code className="code-inline">{enrollment.secret}</code>
-              </details>
-            </div>
-            {codeField(setupCode, setSetupCode, true)}
-            {(error || formError) && <InlineAlert message={formError || error} />}
-            <Button variant="primary" type="submit" disabled={busy}>
-              {busy ? <Spinner /> : <UiIcon name="shield" />}
-              Verify and continue
-            </Button>
-          </form>
-        )}
-        {!enrollment && (error || formError) && <InlineAlert message={formError || error} />}
-      </>
-    );
-  }
-
-  return frame(
-    <>
-      <div>
-        <div className="mu sm b">{requiresBootstrap ? "First user setup" : "Protected dashboard"}</div>
-        <h1 className="h1">{requiresBootstrap ? "Create owner access" : "Sign in"}</h1>
-      </div>
-      <form className="form" onSubmit={submit}>
-        {requiresBootstrap && <TextInput label="Name" autoComplete="name" value={displayName} onChange={setDisplayName} />}
-        <TextInput label="Email" type="email" autoComplete="username" required value={email} onChange={(value) => {
-          setEmail(value);
-          setMFARequired(false);
-        }} />
-        <Field label="Password" {...(requiresBootstrap ? { hint: "At least 12 characters." } : {})}>
+        {problem && <InlineAlert message={problem} />}
+        <TextInput label="Email" type="email" autoComplete="username" required value={email} onChange={setEmail} />
+        <TextInput label="Name" autoComplete="name" value={displayName} onChange={setDisplayName} />
+        <Field label="Password" hint="At least 12 characters.">
           {(control) => (
             <Input
               {...control}
-              autoComplete={requiresBootstrap ? "new-password" : "current-password"}
+              autoComplete="new-password"
               minLength={12}
               required
               type="password"
               value={password}
-              onChange={(event) => {
-                setPassword(event.target.value);
-                setMFARequired(false);
-              }}
+              onChange={(event) => setPassword(event.target.value)}
             />
           )}
         </Field>
-        {mfaRequired && codeField(totpCode, setTotpCode, false)}
-        {(error || formError) && <InlineAlert message={formError || error} />}
         <Button variant="primary" type="submit" disabled={busy}>
           {busy ? <Spinner /> : <UiIcon name="key" />}
-          {requiresBootstrap ? "Create and sign in" : "Sign in"}
+          Create owner and continue
         </Button>
       </form>
-    </>
+      <div className="si-foot">
+        <span className="grow">Link your Google account under Settings once you are in.</span>
+        {controls}
+      </div>
+    </Card>
   );
 }

@@ -1,3 +1,4 @@
+import { SecurityPanel, type LinkResult } from "@rcooler/react-signin";
 import { Button, Field, Select, Tabs, TextArea } from "@rcooler/react-ui";
 import { type FormEvent, useEffect, useState } from "react";
 import {
@@ -7,11 +8,9 @@ import {
   createHubUser,
   defaultScope,
   deletePushSubscription,
-  disableHubUserTOTP,
   loadHubUsers,
   loadPushNotificationConfig,
   savePushSubscription,
-  startHubUserTOTP,
   updateInventoryAgent,
   updateInventoryApp,
   updateInventoryCompany,
@@ -20,10 +19,11 @@ import {
   updateInventoryProject,
   updateInventoryService,
   updateHubUser,
-  verifyHubUserTOTP
+  resetHubUserAuthenticator,
+  signInClient
 } from "../../api";
 import type { InstanceModel } from "../../estate";
-import type { Agent, ApiScope, Host, HubUser, HubUserTOTPEnrollment, InventoryEnvironment, InventoryOrganization, InventoryProject, MonitoredApp, NodeProvisioning, PushNotificationConfig, Service } from "../../types";
+import type { Agent, ApiScope, Host, HubUser, InventoryEnvironment, InventoryOrganization, InventoryProject, MonitoredApp, NodeProvisioning, PushNotificationConfig, Service } from "../../types";
 import { autoModelValue, modelPresets } from "../config/modelPresets";
 import type { ActionState, SiteRow } from "../types";
 import { formatDate, formatRelative } from "../utils/time";
@@ -31,17 +31,19 @@ import { upsertUser } from "../utils/users";
 import { EmptyState, InlineAlert, InlineSuccess, LoadingBlock, MiniBlock, Panel, ResponsiveTable, StatusPill, TextInput } from "../components/common";
 import { InventorySummary } from "../components/summary";
 import { Spinner, UiIcon } from "../components/UiIcon";
+import { aegrailSecurityLabels } from "../components/AuthGate";
 
-type SettingsTab = "profile" | "scope" | "triage" | "companies" | "sites" | "nodes" | "users" | "inventory";
+type SettingsTab = "profile" | "security" | "scope" | "triage" | "companies" | "sites" | "nodes" | "users" | "inventory";
 
 const tabs: Array<{ key: SettingsTab; label: string }> = [
   { key: "profile", label: "Profile" },
+  { key: "security", label: "Sign-in security" },
   { key: "scope", label: "Hub scope" },
   { key: "triage", label: "Triage" },
   { key: "companies", label: "Companies" },
   { key: "sites", label: "Sites" },
   { key: "nodes", label: "Nodes" },
-  { key: "users", label: "Users & 2FA" },
+  { key: "users", label: "Users" },
   { key: "inventory", label: "Inventory" }
 ];
 
@@ -64,9 +66,11 @@ export function SettingsPage({
   allSites,
   draftScope,
   inventory,
+  linkResult,
   loading,
   onActionChange,
   onRefresh,
+  onSessionEnded,
   onScopeChange,
   onScopeSubmit,
   scope,
@@ -77,15 +81,17 @@ export function SettingsPage({
   allSites: SiteRow[];
   draftScope: ApiScope;
   inventory: InventoryOrganization[];
+  linkResult: LinkResult | null;
   loading: boolean;
   onActionChange: (state: ActionState) => void;
   onRefresh: () => void;
+  onSessionEnded: (reason: "authenticator_on" | "signed_out") => void;
   onScopeChange: (scope: ApiScope) => void;
   onScopeSubmit: (event: FormEvent<HTMLFormElement>) => void;
   scope: ApiScope;
   user?: HubUser;
 }) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("profile");
+  const [activeTab, setActiveTab] = useState<SettingsTab>(linkResult ? "security" : "profile");
 
   return (
     <div className="stack">
@@ -95,6 +101,16 @@ export function SettingsPage({
       />
 
       {activeTab === "profile" && <ProfileSettings scope={scope} user={user} />}
+      {activeTab === "security" && (
+        <SecurityPanel
+          client={signInClient(scope)}
+          appName="Aegrail"
+          intro={user ? user.email + ": password and authenticator code, or the linked Google account." : undefined}
+          labels={aegrailSecurityLabels}
+          linkResult={linkResult}
+          onSessionEnded={onSessionEnded}
+        />
+      )}
       {activeTab === "scope" && (
         <Panel title="Hub scope">
           <form className="form" onSubmit={onScopeSubmit}>
@@ -171,7 +187,11 @@ function ProfileSettings({ scope, user }: { scope: ApiScope; user?: HubUser }) {
               label="Two-factor sign-in"
               value={user.two_factor_enabled
                 ? <StatusPill value="On" tone="healthy" icon="check" />
-                : <StatusPill value={user.two_factor_pending ? "Pending" : user.two_factor_required ? "Required" : "Off"} tone="warning" />}
+                : <StatusPill value={user.two_factor_required ? "Required" : "Off"} tone="warning" />}
+            />
+            <MiniBlock
+              label="Google account"
+              value={user.identity_linked ? <StatusPill value="Linked" tone="healthy" icon="check" /> : <StatusPill value="Not linked" />}
             />
             <MiniBlock label="Last sign-in" value={user.last_login_at ? formatRelative(user.last_login_at) : "never"} />
           </div>
@@ -1017,9 +1037,7 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
   const [loading, setLoading] = useState(false);
   const [savingID, setSavingID] = useState("");
   const [error, setError] = useState("");
-  const [enrollment, setEnrollment] = useState<{ enrollment: HubUserTOTPEnrollment; user: HubUser } | null>(null);
-  const [verifyCode, setVerifyCode] = useState("");
-  const [verifyMessage, setVerifyMessage] = useState("");
+  const [message, setMessage] = useState("");
   const [form, setForm] = useState({
     access_level: "operator",
     display_name: "",
@@ -1082,51 +1100,17 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
     }
   }
 
-  async function startEnroll(user: HubUser) {
-    setSavingID(user.id);
-    setError("");
-    setVerifyMessage("");
-    setVerifyCode("");
-    try {
-      const result = await startHubUserTOTP(scope, user);
-      setEnrollment(result);
-      setUsers((current) => upsertUser(current, result.user));
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setSavingID("");
-    }
-  }
-
-  async function finishEnroll() {
-    if (!enrollment) {
-      return;
-    }
-    setSavingID(enrollment.user.id);
-    setError("");
-    try {
-      const verified = await verifyHubUserTOTP(scope, enrollment.user, verifyCode);
-      setUsers((current) => upsertUser(current, verified));
-      setEnrollment(null);
-      setVerifyCode("");
-      setVerifyMessage(`2FA is now active for ${verified.email}.`);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setSavingID("");
-    }
-  }
-
-  async function disableEnroll(user: HubUser) {
-    if (!window.confirm(`Disable 2FA for ${user.email}? They will be blocked from dashboard access until they re-enroll.`)) {
+  async function resetAuthenticator(user: HubUser) {
+    if (!window.confirm("Turn the authenticator off for " + user.email + "? Every session of the account ends; they sign in with the password and turn it on again.")) {
       return;
     }
     setSavingID(user.id);
     setError("");
+    setMessage("");
     try {
-      const disabled = await disableHubUserTOTP(scope, user);
-      setUsers((current) => upsertUser(current, disabled));
-      setVerifyMessage(`2FA disabled for ${disabled.email}.`);
+      const reset = await resetHubUserAuthenticator(scope, user);
+      setUsers((current) => upsertUser(current, reset));
+      setMessage("Authenticator turned off for " + reset.email + ".");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -1158,11 +1142,11 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
 
       <Panel title="Users">
         {error && <InlineAlert message={error} />}
-        {verifyMessage && <InlineSuccess message={verifyMessage} />}
+        {message && <InlineSuccess message={message} />}
         {loading ? <LoadingBlock /> : (
           <ResponsiveTable>
             <thead>
-              <tr><th>User</th><th>Access</th><th>Status</th><th>2FA</th><th>Last sign-in</th><th /></tr>
+              <tr><th>User</th><th>Access</th><th>Status</th><th>2FA</th><th>Google</th><th>Last sign-in</th><th /></tr>
             </thead>
             <tbody>
               {users.map((user) => (
@@ -1182,79 +1166,35 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
                   <td>
                     {user.two_factor_enabled
                       ? <StatusPill value="enabled" />
-                      : user.two_factor_pending
-                        ? <StatusPill value="pending" />
-                        : user.two_factor_required
-                          ? <StatusPill value="required" />
-                          : <StatusPill value="optional" />}
-                    {user.pending_totp_started_at && <small>Started {formatRelative(user.pending_totp_started_at)}</small>}
-                    {user.totp_enrolled_at && <small>Enrolled {formatDate(user.totp_enrolled_at)}</small>}
+                      : user.two_factor_required
+                        ? <StatusPill value="required" />
+                        : <StatusPill value="optional" />}
+                    {user.totp_enrolled_at && <small>On since {formatDate(user.totp_enrolled_at)}</small>}
                   </td>
+                  <td>{user.identity_linked ? <StatusPill value="linked" /> : <small>not linked</small>}</td>
                   <td><small>{user.last_login_at ? formatDate(user.last_login_at) : "never"}</small></td>
                   <td>
-                    <div className="cell-actions">
-                      <button
-                        className="btn"
-                        type="button"
-                        disabled={savingID === user.id}
-                        onClick={() => void startEnroll(user)}
-                      >
-                        <UiIcon name="key" />
-                        {user.two_factor_enabled ? "Re-enroll" : "Enroll"}
-                      </button>
-                      {(user.two_factor_enabled || user.two_factor_pending) && (
+                    {user.two_factor_enabled && (
+                      <div className="cell-actions">
                         <button
                           className="btn"
                           type="button"
                           disabled={savingID === user.id}
-                          onClick={() => void disableEnroll(user)}
+                          onClick={() => void resetAuthenticator(user)}
                         >
                           <UiIcon name="close" />
-                          Disable
+                          Turn authenticator off
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}
               {users.length === 0 && (
-                <tr><td colSpan={6}><EmptyState title="No users yet" /></td></tr>
+                <tr><td colSpan={7}><EmptyState title="No users yet" /></td></tr>
               )}
             </tbody>
           </ResponsiveTable>
-        )}
-        {enrollment && (
-          <div className="totp">
-            <strong>{enrollment.user.email}</strong>
-            <p>Scan the QR code in an authenticator app, then enter the 6-digit code to activate 2FA.</p>
-            <img src={enrollment.enrollment.qr_code_data_url} alt="2FA QR code" />
-            <details>
-              <summary>Cannot scan? Show secret</summary>
-              <code>{enrollment.enrollment.secret}</code>
-              <small>{enrollment.enrollment.otpauth_url}</small>
-            </details>
-            <div className="form-grid">
-              <TextInput label="Verification code" value={verifyCode} onChange={setVerifyCode} placeholder="123456" />
-              <div className="actions-row">
-                <button
-                  className="btn pri"
-                  type="button"
-                  disabled={savingID !== "" || verifyCode.trim().length < 6}
-                  onClick={() => void finishEnroll()}
-                >
-                  {savingID !== "" ? <Spinner /> : <UiIcon name="shield" />}
-                  Verify and activate
-                </button>
-                <button
-                  className="btn"
-                  type="button"
-                  onClick={() => { setEnrollment(null); setVerifyCode(""); }}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
         )}
       </Panel>
     </div>

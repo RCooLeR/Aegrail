@@ -17,7 +17,10 @@ type HubUserRepository struct {
 	pool *pgxpool.Pool
 }
 
-const hubUsersOwnershipLockID = int64(6515147730019150002)
+const (
+	hubUsersOwnershipLockID = int64(6515147730019150002)
+	hubUsersFirstUserLockID = int64(6515147730019150001)
+)
 
 func NewHubUserRepository(pool *pgxpool.Pool) *HubUserRepository {
 	return &HubUserRepository{pool: pool}
@@ -28,73 +31,59 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-func (r *HubUserRepository) SaveHubUser(ctx context.Context, user domain.HubUser) (domain.HubUser, error) {
-	const query = `
-		INSERT INTO hub_users (
-			email,
-			display_name,
-			access_level,
-			status,
-			password_hash,
-			password_set_at,
-			two_factor_required
-		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING ` + hubUserColumns + `
-	`
-	saved, err := scanHubUser(r.pool.QueryRow(
-		ctx,
-		query,
-		user.Email,
-		user.DisplayName,
-		user.AccessLevel,
-		user.Status,
-		user.PasswordHash,
-		user.PasswordSetAt,
-		user.TwoFactorRequired,
-	))
+// hubUserColumns selects a user row named table, with the authenticator and identity state the
+// sign-in screens need.
+func hubUserColumns(table string) string {
+	return table + `.id::text, ` + table + `.email, ` + table + `.display_name, ` + table + `.access_level, ` +
+		table + `.status, ` + table + `.password_hash, ` + table + `.password_set_at, ` + table + `.two_factor_required, ` +
+		`(SELECT t.enabled_at FROM hub_user_totp t WHERE t.user_id = ` + table + `.id), ` +
+		`EXISTS (SELECT 1 FROM hub_user_identities i WHERE i.user_id = ` + table + `.id), ` +
+		table + `.last_login_at, ` + table + `.failed_login_attempts, ` + table + `.locked_until, ` +
+		table + `.created_at, ` + table + `.updated_at`
+}
+
+var hubUserSelect = `SELECT ` + hubUserColumns("u") + ` FROM hub_users u`
+
+const hubUserInsert = `
+	INSERT INTO hub_users (email, display_name, access_level, status, password_hash, password_set_at, two_factor_required)
+	VALUES ($1, $2, $3, $4, $5, $6, $7)
+`
+
+func (r *HubUserRepository) CreateHubUser(ctx context.Context, user domain.HubUser) (domain.HubUser, error) {
+	saved, err := scanHubUser(r.pool.QueryRow(ctx, hubUserInsert+` RETURNING `+hubUserColumns("hub_users"),
+		user.Email, user.DisplayName, user.AccessLevel, user.Status, user.PasswordHash, user.PasswordSetAt, user.TwoFactorRequired))
 	if isUniqueViolation(err) {
 		return domain.HubUser{}, ports.ErrHubUserExists
 	}
 	return saved, err
 }
 
-func (r *HubUserRepository) CreateBootstrapHubUser(ctx context.Context, user domain.HubUser) (domain.HubUser, bool, error) {
+func (r *HubUserRepository) CreateFirstHubUser(ctx context.Context, user domain.HubUser) (domain.HubUser, bool, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return domain.HubUser{}, false, err
 	}
 	defer tx.Rollback(ctx)
 
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(6515147730019150001)`); err != nil {
+	// The lock orders concurrent first visits: the second one sees the first user and stops.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, hubUsersFirstUserLockID); err != nil {
 		return domain.HubUser{}, false, err
 	}
-	var count int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM hub_users`).Scan(&count); err != nil {
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM hub_users)`).Scan(&exists); err != nil {
 		return domain.HubUser{}, false, err
 	}
-	if count > 0 {
-		if err := tx.Commit(ctx); err != nil {
-			return domain.HubUser{}, false, err
-		}
-		return domain.HubUser{}, false, nil
+	if exists {
+		return domain.HubUser{}, false, tx.Commit(ctx)
 	}
-
-	const query = `
-		INSERT INTO hub_users (
-			email,
-			display_name,
-			access_level,
-			status,
-			password_hash,
-			password_set_at,
-			two_factor_required
-		)
-		VALUES ($1, $2, 'owner', 'active', $3, $4, true)
-		RETURNING ` + hubUserColumns + `
-	`
-	saved, err := scanHubUser(tx.QueryRow(ctx, query, user.Email, user.DisplayName, user.PasswordHash, user.PasswordSetAt))
+	saved, err := scanHubUser(tx.QueryRow(ctx, hubUserInsert+` RETURNING `+hubUserColumns("hub_users"),
+		user.Email, user.DisplayName, user.AccessLevel, user.Status, user.PasswordHash, user.PasswordSetAt, user.TwoFactorRequired))
 	if err != nil {
+		return domain.HubUser{}, false, err
+	}
+	// Browsers that subscribed to push before the auth reset belong to the first owner again, so
+	// they can be turned off from the dashboard.
+	if _, err := tx.Exec(ctx, `UPDATE hub_push_subscriptions SET user_id = $1 WHERE user_id IS NULL`, saved.ID); err != nil {
 		return domain.HubUser{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -104,19 +93,16 @@ func (r *HubUserRepository) CreateBootstrapHubUser(ctx context.Context, user dom
 }
 
 func (r *HubUserRepository) ListHubUsers(ctx context.Context) ([]domain.HubUser, error) {
-	const query = `
-		SELECT ` + hubUserColumns + `
-		FROM hub_users
+	rows, err := r.pool.Query(ctx, hubUserSelect+`
 		ORDER BY
-			CASE access_level
+			CASE u.access_level
 				WHEN 'owner' THEN 1
 				WHEN 'admin' THEN 2
 				WHEN 'operator' THEN 3
 				ELSE 4
 			END,
-			email
-	`
-	rows, err := r.pool.Query(ctx, query)
+			u.email
+	`)
 	if err != nil {
 		return nil, err
 	}
@@ -140,19 +126,16 @@ func (r *HubUserRepository) CountHubUsers(ctx context.Context) (int, error) {
 }
 
 func (r *HubUserRepository) FindHubUserByEmail(ctx context.Context, email string) (domain.HubUser, bool, error) {
-	user, err := scanHubUser(r.pool.QueryRow(ctx, `SELECT `+hubUserColumns+` FROM hub_users WHERE lower(email) = lower($1)`, email))
-	if err == pgx.ErrNoRows {
-		return domain.HubUser{}, false, nil
-	}
-	if err != nil {
-		return domain.HubUser{}, false, err
-	}
-	return user, true, nil
+	return findHubUser(r.pool.QueryRow(ctx, hubUserSelect+` WHERE lower(u.email) = lower($1)`, email))
 }
 
 func (r *HubUserRepository) FindHubUserByID(ctx context.Context, userID domain.ID) (domain.HubUser, bool, error) {
-	user, err := scanHubUser(r.pool.QueryRow(ctx, `SELECT `+hubUserColumns+` FROM hub_users WHERE id = $1`, userID))
-	if err == pgx.ErrNoRows {
+	return findHubUser(r.pool.QueryRow(ctx, hubUserSelect+` WHERE u.id = $1`, userID))
+}
+
+func findHubUser(row pgx.Row) (domain.HubUser, bool, error) {
+	user, err := scanHubUser(row)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.HubUser{}, false, nil
 	}
 	if err != nil {
@@ -171,14 +154,14 @@ func (r *HubUserRepository) UpdateHubUser(ctx context.Context, userID domain.ID,
 	if err := lockHubUsersOwnership(ctx, tx); err != nil {
 		return domain.HubUser{}, err
 	}
-	current, err := scanHubUser(tx.QueryRow(ctx, `SELECT `+hubUserColumns+` FROM hub_users WHERE id = $1 FOR UPDATE`, userID))
+	current, err := scanHubUser(tx.QueryRow(ctx, hubUserSelect+` WHERE u.id = $1 FOR UPDATE OF u`, userID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.HubUser{}, ports.ErrHubNotFound
 	}
 	if err != nil {
 		return domain.HubUser{}, err
 	}
-	if hubUserIsActiveOwner(current) && !hubUserUpdateIsActiveOwner(update.AccessLevel, update.Status) {
+	if hubUserIsActiveOwner(current.AccessLevel, current.Status) && !hubUserIsActiveOwner(update.AccessLevel, update.Status) {
 		ok, err := txHasAnotherActiveOwner(ctx, tx, userID)
 		if err != nil {
 			return domain.HubUser{}, err
@@ -187,8 +170,7 @@ func (r *HubUserRepository) UpdateHubUser(ctx context.Context, userID domain.ID,
 			return domain.HubUser{}, ports.ErrHubLastOwner
 		}
 	}
-
-	const query = `
+	updated, err := scanHubUser(tx.QueryRow(ctx, `
 		UPDATE hub_users
 		SET display_name = $2,
 			access_level = $3,
@@ -196,22 +178,19 @@ func (r *HubUserRepository) UpdateHubUser(ctx context.Context, userID domain.ID,
 			two_factor_required = $5,
 			updated_at = now()
 		WHERE id = $1
-		RETURNING ` + hubUserColumns + `
-	`
-	updated, err := scanHubUser(tx.QueryRow(
-		ctx,
-		query,
-		userID,
-		update.DisplayName,
-		update.AccessLevel,
-		update.Status,
-		update.TwoFactorRequired,
-	))
+		RETURNING `+hubUserColumns("hub_users"),
+		userID, update.DisplayName, update.AccessLevel, update.Status, update.TwoFactorRequired))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.HubUser{}, ports.ErrHubNotFound
 	}
 	if err != nil {
 		return domain.HubUser{}, err
+	}
+	if update.Status != "active" {
+		// A disabled account keeps no session.
+		if _, err := tx.Exec(ctx, `DELETE FROM hub_user_sessions WHERE user_id = $1`, userID); err != nil {
+			return domain.HubUser{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.HubUser{}, err
@@ -229,14 +208,15 @@ func (r *HubUserRepository) DeleteHubUser(ctx context.Context, userID domain.ID)
 	if err := lockHubUsersOwnership(ctx, tx); err != nil {
 		return 0, err
 	}
-	current, err := scanHubUser(tx.QueryRow(ctx, `SELECT `+hubUserColumns+` FROM hub_users WHERE id = $1 FOR UPDATE`, userID))
+	var accessLevel, status string
+	err = tx.QueryRow(ctx, `SELECT access_level, status FROM hub_users WHERE id = $1 FOR UPDATE`, userID).Scan(&accessLevel, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ports.ErrHubNotFound
 	}
 	if err != nil {
 		return 0, err
 	}
-	if hubUserIsActiveOwner(current) {
+	if hubUserIsActiveOwner(accessLevel, status) {
 		ok, err := txHasAnotherActiveOwner(ctx, tx, userID)
 		if err != nil {
 			return 0, err
@@ -245,12 +225,8 @@ func (r *HubUserRepository) DeleteHubUser(ctx context.Context, userID domain.ID)
 			return 0, ports.ErrHubLastOwner
 		}
 	}
-	tag, err := tx.Exec(ctx, `DELETE FROM hub_users WHERE id = $1`, userID)
-	if err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM hub_users WHERE id = $1`, userID); err != nil {
 		return 0, err
-	}
-	if tag.RowsAffected() == 0 {
-		return 0, ports.ErrHubNotFound
 	}
 	var remaining int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM hub_users`).Scan(&remaining); err != nil {
@@ -273,83 +249,18 @@ func lockHubUsersOwnership(ctx context.Context, tx hubUsersTx) error {
 }
 
 func txHasAnotherActiveOwner(ctx context.Context, tx hubUsersTx, excludedUserID domain.ID) (bool, error) {
-	var count int
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*)
-		FROM hub_users
-		WHERE id <> $1
-			AND access_level = 'owner'
-			AND status = 'active'
-	`, excludedUserID).Scan(&count); err != nil {
-		return false, err
-	}
-	return count > 0, nil
+	var exists bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM hub_users WHERE id <> $1 AND access_level = 'owner' AND status = 'active'
+		)
+	`, excludedUserID).Scan(&exists)
+	return exists, err
 }
 
-func hubUserIsActiveOwner(user domain.HubUser) bool {
-	return strings.EqualFold(strings.TrimSpace(user.AccessLevel), "owner") &&
-		strings.EqualFold(strings.TrimSpace(user.Status), "active")
-}
-
-func hubUserUpdateIsActiveOwner(accessLevel string, status string) bool {
+func hubUserIsActiveOwner(accessLevel string, status string) bool {
 	return strings.EqualFold(strings.TrimSpace(accessLevel), "owner") &&
 		strings.EqualFold(strings.TrimSpace(status), "active")
-}
-
-func (r *HubUserRepository) StartHubUserTOTP(ctx context.Context, userID domain.ID, start domain.HubUserTOTPStart) (domain.HubUser, error) {
-	const query = `
-		UPDATE hub_users
-		SET pending_totp_secret_ciphertext = $2,
-			pending_totp_started_at = $3,
-			updated_at = now()
-		WHERE id = $1
-		RETURNING ` + hubUserColumns + `
-	`
-	user, err := scanHubUser(r.pool.QueryRow(ctx, query, userID, start.PendingSecretCiphertext, start.StartedAt))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.HubUser{}, ports.ErrHubNotFound
-	}
-	return user, err
-}
-
-func (r *HubUserRepository) ActivateHubUserTOTP(ctx context.Context, userID domain.ID, activation domain.HubUserTOTPActivation) (domain.HubUser, error) {
-	const query = `
-		UPDATE hub_users
-		SET totp_secret_ciphertext = $2,
-			two_factor_enabled = true,
-			two_factor_required = true,
-			totp_enrolled_at = $3,
-			pending_totp_secret_ciphertext = '',
-			pending_totp_started_at = NULL,
-			updated_at = now()
-		WHERE id = $1
-			AND pending_totp_secret_ciphertext = $4
-		RETURNING ` + hubUserColumns + `
-	`
-	user, err := scanHubUser(r.pool.QueryRow(ctx, query, userID, activation.ActiveSecretCiphertext, activation.EnrolledAt, activation.ExpectedPendingSecretCiphertext))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.HubUser{}, ports.ErrHubTOTPChanged
-	}
-	return user, err
-}
-
-func (r *HubUserRepository) DisableHubUserTOTP(ctx context.Context, userID domain.ID) (domain.HubUser, error) {
-	const query = `
-		UPDATE hub_users
-		SET totp_secret_ciphertext = '',
-			two_factor_enabled = false,
-			totp_enrolled_at = NULL,
-			pending_totp_secret_ciphertext = '',
-			pending_totp_started_at = NULL,
-			updated_at = now()
-		WHERE id = $1
-		RETURNING ` + hubUserColumns + `
-	`
-	user, err := scanHubUser(r.pool.QueryRow(ctx, query, userID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.HubUser{}, ports.ErrHubNotFound
-	}
-	return user, err
 }
 
 func (r *HubUserRepository) RegisterHubLoginFailure(ctx context.Context, userID domain.ID, now time.Time, threshold int, lockDuration time.Duration) (domain.HubUser, bool, error) {
@@ -362,7 +273,9 @@ func (r *HubUserRepository) RegisterHubLoginFailure(ctx context.Context, userID 
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	const query = `
+	var user domain.HubUser
+	var locked bool
+	err := r.pool.QueryRow(ctx, `
 		UPDATE hub_users
 		SET failed_login_attempts = failed_login_attempts + 1,
 			locked_until = CASE
@@ -371,26 +284,24 @@ func (r *HubUserRepository) RegisterHubLoginFailure(ctx context.Context, userID 
 			END,
 			updated_at = now()
 		WHERE id = $1
-		RETURNING ` + hubUserColumns + `,
+		RETURNING `+hubUserColumns("hub_users")+`,
 			(failed_login_attempts >= $3 AND locked_until IS NOT NULL AND locked_until > $2::timestamptz)
-	`
-	var user domain.HubUser
-	var locked bool
-	err := r.pool.QueryRow(ctx, query, userID, now.UTC(), threshold, lockDuration).Scan(hubUserScanDest(&user, &locked)...)
+	`, userID, now.UTC(), threshold, lockDuration).Scan(hubUserScanDest(&user, &locked)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.HubUser{}, false, ports.ErrHubNotFound
 	}
 	return user, locked, err
 }
 
-func (r *HubUserRepository) ResetHubLoginFailures(ctx context.Context, userID domain.ID) error {
+func (r *HubUserRepository) RecordHubLogin(ctx context.Context, userID domain.ID, at time.Time) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE hub_users
 		SET failed_login_attempts = 0,
 			locked_until = NULL,
+			last_login_at = $2,
 			updated_at = now()
 		WHERE id = $1
-	`, userID)
+	`, userID, at.UTC())
 	return err
 }
 
@@ -451,85 +362,37 @@ func (r *HubUserRepository) ListHubAuthEvents(ctx context.Context, email string,
 	return events, rows.Err()
 }
 
-func (r *HubUserRepository) SaveHubUserSession(ctx context.Context, session domain.HubUserSession) (domain.HubUserSession, error) {
+func (r *HubUserRepository) CreateHubUserSession(ctx context.Context, session domain.HubUserSession) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return domain.HubUserSession{}, err
+		return err
 	}
 	defer tx.Rollback(ctx)
 
-	const insertQuery = `
-		INSERT INTO hub_user_sessions (user_id, token_hash, expires_at, created_at, last_seen_at)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id::text, user_id::text, token_hash, expires_at, revoked_at, created_at, last_seen_at
-	`
-	var saved domain.HubUserSession
-	err = tx.QueryRow(ctx, insertQuery, session.UserID, session.TokenHash, session.ExpiresAt, session.CreatedAt, session.LastSeenAt).Scan(
-		&saved.ID,
-		&saved.UserID,
-		&saved.TokenHash,
-		&saved.ExpiresAt,
-		&saved.RevokedAt,
-		&saved.CreatedAt,
-		&saved.LastSeenAt,
-	)
-	if err != nil {
-		return domain.HubUserSession{}, err
+	if _, err := tx.Exec(ctx, `DELETE FROM hub_user_sessions WHERE user_id = $1 AND expires_at <= $2`, session.UserID, session.CreatedAt); err != nil {
+		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE hub_users SET last_login_at = $2, updated_at = now() WHERE id = $1`, session.UserID, session.CreatedAt); err != nil {
-		return domain.HubUserSession{}, err
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO hub_user_sessions (user_id, token_hash, method, expires_at, created_at, last_seen_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`, session.UserID, session.TokenHash, session.Method, session.ExpiresAt, session.CreatedAt, session.LastSeenAt); err != nil {
+		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.HubUserSession{}, err
-	}
-	return saved, nil
+	return tx.Commit(ctx)
 }
 
-func (r *HubUserRepository) FindHubUserBySessionTokenHash(ctx context.Context, tokenHash string, now time.Time) (domain.HubUser, domain.HubUserSession, bool, error) {
-	const query = `
-		SELECT
-			u.id::text, u.email, u.display_name, u.access_level, u.status, u.password_hash, u.password_set_at,
-			u.two_factor_required, u.two_factor_enabled, u.totp_secret_ciphertext,
-			u.totp_enrolled_at, u.pending_totp_secret_ciphertext, u.pending_totp_started_at,
-			u.last_login_at, u.failed_login_attempts, u.locked_until, u.created_at, u.updated_at,
-			s.id::text, s.user_id::text, s.token_hash, s.expires_at, s.revoked_at, s.created_at, s.last_seen_at
-		FROM hub_user_sessions s
-		JOIN hub_users u ON u.id = s.user_id
-		WHERE s.token_hash = $1
-			AND s.revoked_at IS NULL
-			AND s.expires_at > $2
-	`
-	row := r.pool.QueryRow(ctx, query, tokenHash, now)
+func (r *HubUserRepository) FindHubUserBySessionTokenHash(ctx context.Context, tokenHash []byte, now time.Time) (domain.HubUser, domain.HubUserSession, bool, error) {
 	var user domain.HubUser
 	var session domain.HubUserSession
-	err := row.Scan(
-		&user.ID,
-		&user.Email,
-		&user.DisplayName,
-		&user.AccessLevel,
-		&user.Status,
-		&user.PasswordHash,
-		&user.PasswordSetAt,
-		&user.TwoFactorRequired,
-		&user.TwoFactorEnabled,
-		&user.TOTPSecretCiphertext,
-		&user.TOTPEnrolledAt,
-		&user.PendingTOTPSecretCiphertext,
-		&user.PendingTOTPStartedAt,
-		&user.LastLoginAt,
-		&user.FailedLoginAttempts,
-		&user.LockedUntil,
-		&user.CreatedAt,
-		&user.UpdatedAt,
-		&session.ID,
-		&session.UserID,
-		&session.TokenHash,
-		&session.ExpiresAt,
-		&session.RevokedAt,
-		&session.CreatedAt,
-		&session.LastSeenAt,
-	)
-	if err == pgx.ErrNoRows {
+	err := r.pool.QueryRow(ctx, `
+		SELECT `+hubUserColumns("u")+`,
+			s.id::text, s.user_id::text, s.token_hash, s.method, s.expires_at, s.created_at, s.last_seen_at
+		FROM hub_user_sessions s
+		JOIN hub_users u ON u.id = s.user_id
+		WHERE s.token_hash = $1 AND s.expires_at > $2
+	`, tokenHash, now).Scan(hubUserScanDest(&user,
+		&session.ID, &session.UserID, &session.TokenHash, &session.Method, &session.ExpiresAt, &session.CreatedAt, &session.LastSeenAt)...)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.HubUser{}, domain.HubUserSession{}, false, nil
 	}
 	if err != nil {
@@ -538,26 +401,140 @@ func (r *HubUserRepository) FindHubUserBySessionTokenHash(ctx context.Context, t
 	return user, session, true, nil
 }
 
-func (r *HubUserRepository) TouchHubUserSession(ctx context.Context, tokenHash string, seenAt time.Time) error {
-	_, err := r.pool.Exec(ctx, `UPDATE hub_user_sessions SET last_seen_at = $2 WHERE token_hash = $1 AND revoked_at IS NULL`, tokenHash, seenAt)
+func (r *HubUserRepository) TouchHubUserSession(ctx context.Context, tokenHash []byte, seenAt time.Time) error {
+	_, err := r.pool.Exec(ctx, `UPDATE hub_user_sessions SET last_seen_at = $2 WHERE token_hash = $1`, tokenHash, seenAt)
 	return err
 }
 
-func (r *HubUserRepository) RevokeHubUserSession(ctx context.Context, tokenHash string, revokedAt time.Time) error {
-	_, err := r.pool.Exec(ctx, `UPDATE hub_user_sessions SET revoked_at = $2 WHERE token_hash = $1 AND revoked_at IS NULL`, tokenHash, revokedAt)
+func (r *HubUserRepository) DeleteHubUserSession(ctx context.Context, tokenHash []byte) error {
+	_, err := r.pool.Exec(ctx, `DELETE FROM hub_user_sessions WHERE token_hash = $1`, tokenHash)
 	return err
 }
 
-const hubUserColumns = `id::text, email, display_name, access_level, status, password_hash, password_set_at,
-	two_factor_required, two_factor_enabled, totp_secret_ciphertext,
-	totp_enrolled_at, pending_totp_secret_ciphertext, pending_totp_started_at,
-	last_login_at, failed_login_attempts, locked_until, created_at, updated_at`
-
-type hubUserScanner interface {
-	Scan(dest ...any) error
+func (r *HubUserRepository) DeleteHubUserSessions(ctx context.Context, userID domain.ID) error {
+	_, err := r.pool.Exec(ctx, `DELETE FROM hub_user_sessions WHERE user_id = $1`, userID)
+	return err
 }
 
-func scanHubUser(row hubUserScanner) (domain.HubUser, error) {
+func (r *HubUserRepository) FindHubUserTOTP(ctx context.Context, userID domain.ID) (domain.HubUserTOTP, error) {
+	var totp domain.HubUserTOTP
+	err := r.pool.QueryRow(ctx, `
+		SELECT secret_ciphertext, enabled_at, last_counter, pending_secret_ciphertext, pending_token_hash, pending_until
+		FROM hub_user_totp
+		WHERE user_id = $1
+	`, userID).Scan(&totp.SecretCiphertext, &totp.EnabledAt, &totp.LastCounter, &totp.PendingSecretCiphertext, &totp.PendingTokenHash, &totp.PendingUntil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.HubUserTOTP{}, nil
+	}
+	return totp, err
+}
+
+func (r *HubUserRepository) SetPendingHubUserTOTP(ctx context.Context, userID domain.ID, sealed string, tokenHash []byte, until time.Time) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO hub_user_totp (user_id, pending_secret_ciphertext, pending_token_hash, pending_until)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (user_id) DO UPDATE
+		SET pending_secret_ciphertext = EXCLUDED.pending_secret_ciphertext,
+			pending_token_hash = EXCLUDED.pending_token_hash,
+			pending_until = EXCLUDED.pending_until,
+			updated_at = now()
+	`, userID, sealed, tokenHash, until.UTC())
+	return err
+}
+
+func (r *HubUserRepository) EnableHubUserTOTP(ctx context.Context, userID domain.ID, tokenHash []byte, step int64, now time.Time) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE hub_user_totp
+		SET secret_ciphertext = pending_secret_ciphertext,
+			enabled_at = $4,
+			last_counter = $3,
+			pending_secret_ciphertext = '',
+			pending_token_hash = NULL,
+			pending_until = NULL,
+			updated_at = now()
+		WHERE user_id = $1
+			AND secret_ciphertext = ''
+			AND pending_token_hash = $2
+			AND pending_until > $4
+	`, userID, tokenHash, step, now.UTC())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ports.ErrHubTOTPSetupExpired
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM hub_user_sessions WHERE user_id = $1`, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *HubUserRepository) AcceptHubUserTOTPStep(ctx context.Context, userID domain.ID, step int64) (bool, error) {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE hub_user_totp
+		SET last_counter = $2, updated_at = now()
+		WHERE user_id = $1
+			AND secret_ciphertext <> ''
+			AND (last_counter IS NULL OR last_counter < $2)
+	`, userID, step)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func (r *HubUserRepository) DisableHubUserTOTP(ctx context.Context, userID domain.ID) error {
+	_, err := r.pool.Exec(ctx, `DELETE FROM hub_user_totp WHERE user_id = $1`, userID)
+	return err
+}
+
+func (r *HubUserRepository) FindHubUserIdentity(ctx context.Context, userID domain.ID) (domain.HubUserIdentity, bool, error) {
+	var identity domain.HubUserIdentity
+	err := r.pool.QueryRow(ctx, `
+		SELECT user_id::text, issuer, subject, linked_by, linked_at FROM hub_user_identities WHERE user_id = $1
+	`, userID).Scan(&identity.UserID, &identity.Issuer, &identity.Subject, &identity.LinkedBy, &identity.LinkedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.HubUserIdentity{}, false, nil
+	}
+	if err != nil {
+		return domain.HubUserIdentity{}, false, err
+	}
+	return identity, true, nil
+}
+
+func (r *HubUserRepository) FindHubUserByIdentity(ctx context.Context, issuer string, subject string) (domain.HubUser, bool, error) {
+	return findHubUser(r.pool.QueryRow(ctx, hubUserSelect+`
+		JOIN hub_user_identities link ON link.user_id = u.id
+		WHERE link.issuer = $1 AND link.subject = $2
+	`, issuer, subject))
+}
+
+func (r *HubUserRepository) LinkHubUserIdentity(ctx context.Context, identity domain.HubUserIdentity) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO hub_user_identities (user_id, issuer, subject, linked_by, linked_at)
+		VALUES ($1, $2, $3, $4, $5)
+	`, identity.UserID, identity.Issuer, identity.Subject, identity.LinkedBy, identity.LinkedAt.UTC())
+	if isUniqueViolation(err) {
+		return ports.ErrHubIdentityConflict
+	}
+	return err
+}
+
+func (r *HubUserRepository) UnlinkHubUserIdentity(ctx context.Context, userID domain.ID) (bool, error) {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM hub_user_identities WHERE user_id = $1`, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func scanHubUser(row pgx.Row) (domain.HubUser, error) {
 	var user domain.HubUser
 	err := row.Scan(hubUserScanDest(&user)...)
 	return user, err
@@ -573,11 +550,8 @@ func hubUserScanDest(user *domain.HubUser, extra ...any) []any {
 		&user.PasswordHash,
 		&user.PasswordSetAt,
 		&user.TwoFactorRequired,
-		&user.TwoFactorEnabled,
-		&user.TOTPSecretCiphertext,
-		&user.TOTPEnrolledAt,
-		&user.PendingTOTPSecretCiphertext,
-		&user.PendingTOTPStartedAt,
+		&user.TOTPEnabledAt,
+		&user.IdentityLinked,
 		&user.LastLoginAt,
 		&user.FailedLoginAttempts,
 		&user.LockedUntil,

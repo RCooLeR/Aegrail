@@ -15,6 +15,7 @@ app/.aegrail/
 docker/examples/.env.hub
 docker/examples/.env.agent
 docker/examples/agent.yaml
+docker/examples/oidc/
 id_rsa
 id_rsa.pub
 *.pem

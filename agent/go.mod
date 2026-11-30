@@ -3,7 +3,7 @@ module github.com/rcooler/aegrail/agent
 go 1.27.4
 
 require (
-	github.com/RCooLeR/kit v0.0.0-20261127104147-50d06efc8b29
+	github.com/RCooLeR/kit v0.0.0-20261128114219-336f9e3ebeeb
 	github.com/chromedp/cdproto v0.160.8
 	github.com/chromedp/chromedp v0.24.0
 	github.com/go-sql-driver/mysql v1.10.2

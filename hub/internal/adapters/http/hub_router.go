@@ -12,18 +12,21 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/RCooLeR/kit/webauth"
+	"github.com/RCooLeR/kit/webauth/federation"
 	"github.com/go-chi/chi/v5"
 	"github.com/rcooler/aegrail/hub/internal/domain"
 	hubapp "github.com/rcooler/aegrail/hub/internal/hub"
 	"github.com/rcooler/aegrail/hub/internal/reports"
 	"github.com/rcooler/aegrail/hub/internal/wire"
+	"github.com/rs/zerolog"
 )
 
 const (
@@ -49,7 +52,15 @@ type HubOptions struct {
 	Now                 func() time.Time
 	HealthCheck         func(context.Context) map[string]string
 	IngestDebugLog      func(stage string, fields map[string]any)
-	authRateLimiter     *hubAuthRateLimiter
+	// Federation runs Sign in with Google; nil when AEGRAIL_HUB_OIDC_CONFIG_FILE is not set.
+	Federation *federation.Flow
+	// PublicURL is the Hub's public origin; the federation callback lands on its dashboard.
+	PublicURL *url.URL
+	Logger    *zerolog.Logger
+	// authLimiter allows defaultAuthRateLimit attempts per peer address and route key a window,
+	// addressLimiter the wider per-address limits; both in process, behind Redis when configured.
+	authLimiter    *webauth.Limiter
+	addressLimiter *webauth.Limiter
 }
 
 func NewHubRouter(meta domain.AppMeta, hub *hubapp.Hub, options HubOptions) http.Handler {
@@ -59,8 +70,11 @@ func NewHubRouter(meta domain.AppMeta, hub *hubapp.Hub, options HubOptions) http
 	if options.Now == nil {
 		options.Now = time.Now
 	}
-	if options.authRateLimiter == nil {
-		options.authRateLimiter = newHubAuthRateLimiter(defaultAuthRateLimit, defaultAuthRateWindow)
+	if options.authLimiter == nil {
+		options.authLimiter = webauth.NewLimiter(defaultAuthRateLimit, defaultAuthRateWindow, options.Now)
+	}
+	if options.addressLimiter == nil {
+		options.addressLimiter = webauth.NewLimiter(signInAddressLimit, defaultAuthRateWindow, options.Now)
 	}
 	if hub != nil && hub.HubUsersConfigured() && strings.TrimSpace(options.DashboardCSRFSecret) == "" {
 		panic("DashboardCSRFSecret is required when Hub dashboard users are configured")
@@ -109,11 +123,7 @@ func NewHubRouter(meta domain.AppMeta, hub *hubapp.Hub, options HubOptions) http
 		})
 	})
 	router.Post("/api/v1/ingest/events", ingestEventsHandler(hub, options))
-	router.Get("/api/v1/auth/me", getHubAuthMeHandler(hub, options))
-	router.Post("/api/v1/auth/login", loginHubUserHandler(hub, options))
-	router.Post("/api/v1/auth/logout", logoutHubUserHandler(hub, options))
-	router.Post("/api/v1/auth/totp/start", startCurrentHubUserTOTPHandler(hub, options))
-	router.Post("/api/v1/auth/totp/verify", verifyCurrentHubUserTOTPHandler(hub, options))
+	registerSignInRoutes(router, hub, options)
 	router.Get("/api/v1/notifications/push/config", withHubAuth(hub, options, "viewer", getPushNotificationConfigHandler(options)))
 	router.Post("/api/v1/notifications/push/subscriptions", withHubAuth(hub, options, "viewer", savePushSubscriptionHandler(hub)))
 	router.Delete("/api/v1/notifications/push/subscriptions", withHubAuth(hub, options, "viewer", deletePushSubscriptionHandler(hub)))
@@ -146,12 +156,10 @@ func NewHubRouter(meta domain.AppMeta, hub *hubapp.Hub, options HubOptions) http
 	router.Post("/api/v1/browser/script-allowlist", withHubAuth(hub, options, "operator", allowBrowserScriptHandler(hub)))
 	router.Patch("/api/v1/browser/script-allowlist/{id}/status", withHubAuth(hub, options, "operator", updateBrowserScriptAllowlistStatusHandler(hub)))
 	router.Get("/api/v1/access/users", withHubAuth(hub, options, "admin", listHubUsersHandler(hub)))
-	router.Post("/api/v1/access/users", createHubUserHandler(hub, options))
+	router.Post("/api/v1/access/users", withHubAuth(hub, options, "admin", createHubUserHandler(hub)))
 	router.Patch("/api/v1/access/users/{id}", withHubAuth(hub, options, "admin", updateHubUserHandler(hub)))
 	router.Delete("/api/v1/access/users/{id}", withHubAuth(hub, options, "admin", deleteHubUserHandler(hub)))
-	router.Post("/api/v1/access/users/{id}/totp/start", withHubAuth(hub, options, "admin", startHubUserTOTPHandler(hub)))
-	router.Post("/api/v1/access/users/{id}/totp/verify", withHubAuth(hub, options, "admin", verifyHubUserTOTPHandler(hub, options)))
-	router.Delete("/api/v1/access/users/{id}/totp", withHubAuth(hub, options, "admin", disableHubUserTOTPHandler(hub)))
+	router.Delete("/api/v1/access/users/{id}/totp", withHubAuth(hub, options, "admin", resetHubUserAuthenticatorHandler(hub, options)))
 	router.Get("/api/v1/inventory/scopes", withHubAuth(hub, options, "viewer", listInventoryScopesHandler(hub)))
 	router.Get("/api/v1/inventory/apps", withHubAuth(hub, options, "viewer", listInventoryAppsHandler(hub)))
 	router.Get("/api/v1/inventory/services", withHubAuth(hub, options, "viewer", listInventoryServicesHandler(hub)))
@@ -378,25 +386,19 @@ type browserScriptAllowlistEntryResponse struct {
 }
 
 type hubUserResponse struct {
-	ID                   string     `json:"id"`
-	Email                string     `json:"email"`
-	DisplayName          string     `json:"display_name"`
-	AccessLevel          string     `json:"access_level"`
-	Status               string     `json:"status"`
-	TwoFactorRequired    bool       `json:"two_factor_required"`
-	TwoFactorEnabled     bool       `json:"two_factor_enabled"`
-	TwoFactorPending     bool       `json:"two_factor_pending"`
-	TOTPEnrolledAt       *time.Time `json:"totp_enrolled_at,omitempty"`
-	PendingTOTPStartedAt *time.Time `json:"pending_totp_started_at,omitempty"`
-	LastLoginAt          *time.Time `json:"last_login_at,omitempty"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
-}
-
-type hubUserTOTPEnrollmentResponse struct {
-	OTPAuthURL    string `json:"otpauth_url"`
-	QRCodeDataURL string `json:"qr_code_data_url"`
-	Secret        string `json:"secret"`
+	ID                string     `json:"id"`
+	Email             string     `json:"email"`
+	DisplayName       string     `json:"display_name"`
+	AccessLevel       string     `json:"access_level"`
+	Status            string     `json:"status"`
+	TwoFactorRequired bool       `json:"two_factor_required"`
+	TwoFactorEnabled  bool       `json:"two_factor_enabled"`
+	TOTPEnrolledAt    *time.Time `json:"totp_enrolled_at,omitempty"`
+	HasPassword       bool       `json:"has_password"`
+	IdentityLinked    bool       `json:"identity_linked"`
+	LastLoginAt       *time.Time `json:"last_login_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
 type pushNotificationConfigResponse struct {
@@ -412,17 +414,6 @@ type pushSubscriptionResponse struct {
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
 	LastSeenAt time.Time `json:"last_seen_at"`
-}
-
-type hubAuthMeResponse struct {
-	Authenticated     bool             `json:"authenticated"`
-	AuthConfigured    bool             `json:"auth_configured"`
-	RequiresBootstrap bool             `json:"requires_bootstrap"`
-	Protocol          string           `json:"protocol"`
-	CSRFToken         string           `json:"csrf_token,omitempty"`
-	DashboardReady    bool             `json:"dashboard_ready"`
-	TOTPSetupRequired bool             `json:"totp_setup_required"`
-	User              *hubUserResponse `json:"user,omitempty"`
 }
 
 type modelAnalysisReportResponse struct {
@@ -565,14 +556,6 @@ type updateHubUserRequest struct {
 	TwoFactorRequired bool   `json:"two_factor_required"`
 }
 
-type generateHubUserTOTPRequest struct {
-	Issuer string `json:"issuer"`
-}
-
-type verifyHubUserTOTPRequest struct {
-	Code string `json:"code"`
-}
-
 type pushSubscriptionRequest struct {
 	Endpoint       string   `json:"endpoint"`
 	ExpirationTime *float64 `json:"expirationTime,omitempty"`
@@ -665,12 +648,6 @@ type updateInventoryHostRequest struct {
 type updateInventoryAgentRequest struct {
 	AgentID string `json:"agent_id"`
 	Version string `json:"version"`
-}
-
-type loginHubUserRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	TOTPCode string `json:"totp_code"`
 }
 
 func ingestEventsHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
@@ -1620,220 +1597,6 @@ func updateBrowserScriptAllowlistStatusHandler(hub *hubapp.Hub) http.HandlerFunc
 	}
 }
 
-func getHubAuthMeHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if hub == nil {
-			writeError(w, http.StatusServiceUnavailable, "hub is not configured")
-			return
-		}
-		if !hub.HubUsersConfigured() {
-			writeJSON(w, http.StatusOK, hubAuthMeResponse{
-				Authenticated:  true,
-				AuthConfigured: false,
-				Protocol:       dashboardProtocol,
-				DashboardReady: true,
-			})
-			return
-		}
-		usersExist, err := hub.HubUsersExist(r.Context())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not check hub users")
-			return
-		}
-		if !usersExist {
-			writeJSON(w, http.StatusOK, hubAuthMeResponse{
-				Authenticated:     false,
-				AuthConfigured:    true,
-				RequiresBootstrap: true,
-				Protocol:          dashboardProtocol,
-			})
-			return
-		}
-		user, ok, err := authenticatedHubUser(r, hub, options)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not check session")
-			return
-		}
-		if !ok {
-			writeJSON(w, http.StatusOK, hubAuthMeResponse{
-				Authenticated:  false,
-				AuthConfigured: true,
-				Protocol:       dashboardProtocol,
-			})
-			return
-		}
-		record := hubUserRecord(user)
-		sessionToken := hubSessionToken(r)
-		writeJSON(w, http.StatusOK, hubAuthMeResponse{
-			Authenticated:     true,
-			AuthConfigured:    true,
-			Protocol:          dashboardProtocol,
-			CSRFToken:         dashboardCSRFToken(options, sessionToken),
-			DashboardReady:    hubUserDashboardReady(user),
-			TOTPSetupRequired: !hubUserDashboardReady(user),
-			User:              &record,
-		})
-	}
-}
-
-func loginHubUserHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if hub == nil {
-			writeError(w, http.StatusServiceUnavailable, "hub is not configured")
-			return
-		}
-		var request loginHubUserRequest
-		if err := decodeJSONBody(w, r, &request); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON body")
-			return
-		}
-		allowed, err := allowHubAuthAttempt(r, hub, options, "login:"+strings.ToLower(strings.TrimSpace(request.Email)))
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not check authentication rate limit")
-			return
-		}
-		if !allowed {
-			writeError(w, http.StatusTooManyRequests, "too many authentication attempts")
-			return
-		}
-		now := options.Now().UTC()
-		result, err := hub.LoginHubUser(r.Context(), hubapp.LoginHubUserInput{
-			Email:     request.Email,
-			Password:  request.Password,
-			TOTPCode:  request.TOTPCode,
-			Now:       now,
-			RemoteIP:  requestAuditRemoteIP(r, options),
-			UserAgent: r.UserAgent(),
-		})
-		if errors.Is(err, hubapp.ErrHubMFARequired) {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{
-				"error":        "mfa required",
-				"mfa_required": true,
-			})
-			return
-		}
-		if errors.Is(err, hubapp.ErrHubInvalidCredentials) {
-			writeError(w, http.StatusUnauthorized, "invalid email or password")
-			return
-		}
-		if err != nil {
-			writeHubError(w, err)
-			return
-		}
-		http.SetCookie(w, hubSessionCookie(result.Token, result.ExpiresAt, r, options))
-		writeJSON(w, http.StatusOK, map[string]any{
-			"protocol":            dashboardProtocol,
-			"csrf_token":          dashboardCSRFToken(options, result.Token),
-			"dashboard_ready":     hubUserDashboardReady(result.User),
-			"totp_setup_required": !hubUserDashboardReady(result.User),
-			"user":                hubUserRecord(result.User),
-			"expires_at":          result.ExpiresAt,
-		})
-	}
-}
-
-func logoutHubUserHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if hub == nil {
-			writeError(w, http.StatusServiceUnavailable, "hub is not configured")
-			return
-		}
-		if err := verifyDashboardCSRF(r, options); err != nil {
-			writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		if cookie, err := r.Cookie(hubSessionCookieName); err == nil {
-			if err := hub.LogoutHubUserWithAudit(r.Context(), cookie.Value, options.Now().UTC(), requestAuditRemoteIP(r, options), r.UserAgent()); err != nil {
-				writeError(w, http.StatusInternalServerError, "could not revoke session")
-				return
-			}
-		}
-		http.SetCookie(w, clearHubSessionCookie(r, options))
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	}
-}
-
-func startCurrentHubUserTOTPHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := requireHubSession(w, r, hub, options)
-		if !ok {
-			return
-		}
-		if err := verifyDashboardCSRF(r, options); err != nil {
-			writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		var request generateHubUserTOTPRequest
-		if r.Body != nil && r.ContentLength != 0 {
-			if err := decodeJSONBody(w, r, &request); err != nil {
-				writeError(w, http.StatusBadRequest, "invalid JSON body")
-				return
-			}
-		}
-		result, err := hub.StartHubUserTOTP(r.Context(), hubapp.StartHubUserTOTPInput{
-			UserID: string(user.ID),
-			Issuer: request.Issuer,
-		})
-		if err != nil {
-			writeHubError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"user": hubUserRecord(result.User),
-			"enrollment": hubUserTOTPEnrollmentResponse{
-				OTPAuthURL:    result.OTPAuthURL,
-				QRCodeDataURL: result.QRCodeDataURL,
-				Secret:        result.Secret,
-			},
-		})
-	}
-}
-
-func verifyCurrentHubUserTOTPHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := requireHubSession(w, r, hub, options)
-		if !ok {
-			return
-		}
-		if err := verifyDashboardCSRF(r, options); err != nil {
-			writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		var request verifyHubUserTOTPRequest
-		if err := decodeJSONBody(w, r, &request); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON body")
-			return
-		}
-		allowed, err := allowHubAuthAttempt(r, hub, options, "totp-current:"+string(user.ID))
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not check authentication rate limit")
-			return
-		}
-		if !allowed {
-			writeError(w, http.StatusTooManyRequests, "too many authentication attempts")
-			return
-		}
-		result, err := hub.VerifyHubUserTOTP(r.Context(), hubapp.VerifyHubUserTOTPInput{
-			UserID: string(user.ID),
-			Code:   request.Code,
-		})
-		if err != nil {
-			status := hubErrorStatus(err)
-			if errors.Is(err, hubapp.ErrHubTOTPInvalidCode) || errors.Is(err, hubapp.ErrHubTOTPNoPending) {
-				status = http.StatusUnauthorized
-			}
-			if errors.Is(err, hubapp.ErrHubTOTPChanged) {
-				status = http.StatusConflict
-			}
-			writeError(w, status, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"user": hubUserRecord(result.User),
-		})
-	}
-}
-
 func getPushNotificationConfigHandler(options HubOptions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		publicKey := strings.TrimSpace(options.PushVAPIDPublicKey)
@@ -1948,59 +1711,25 @@ func listHubUsersHandler(hub *hubapp.Hub) http.HandlerFunc {
 	}
 }
 
-func createHubUserHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
+func createHubUserHandler(hub *hubapp.Hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if hub == nil {
 			writeError(w, http.StatusServiceUnavailable, "hub is not configured")
 			return
-		}
-		bootstrap := false
-		if hub.HubUsersConfigured() {
-			usersExist, err := hub.HubUsersExist(r.Context())
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "could not check hub users")
-				return
-			}
-			bootstrap = !usersExist
-			if usersExist {
-				user, ok := requireHubUser(w, r, hub, options, "admin")
-				if !ok {
-					return
-				}
-				_ = user
-			}
 		}
 		var request createHubUserRequest
 		if err := decodeJSONBody(w, r, &request); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		if bootstrap {
-			request.AccessLevel = "owner"
-			request.Status = "active"
-			request.TwoFactorRequired = true
-		}
-		input := hubapp.CreateHubUserInput{
+		user, err := hub.CreateHubUser(r.Context(), hubapp.CreateHubUserInput{
 			Email:             request.Email,
 			DisplayName:       request.DisplayName,
 			AccessLevel:       request.AccessLevel,
 			Password:          request.Password,
 			Status:            request.Status,
 			TwoFactorRequired: request.TwoFactorRequired,
-		}
-		var user domain.HubUser
-		var err error
-		if bootstrap {
-			result, createErr := hub.CreateBootstrapHubUser(r.Context(), input)
-			err = createErr
-			if err == nil && !result.Created {
-				writeError(w, http.StatusConflict, "hub bootstrap was already completed")
-				return
-			}
-			user = result.User
-		} else {
-			user, err = hub.CreateHubUser(r.Context(), input)
-		}
+		})
 		if err != nil {
 			writeHubError(w, err)
 			return
@@ -2059,98 +1788,6 @@ func deleteHubUserHandler(hub *hubapp.Hub) http.HandlerFunc {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	}
-}
-
-func startHubUserTOTPHandler(hub *hubapp.Hub) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if hub == nil {
-			writeError(w, http.StatusServiceUnavailable, "hub is not configured")
-			return
-		}
-		var request generateHubUserTOTPRequest
-		if r.Body != nil && r.ContentLength != 0 {
-			if err := decodeJSONBody(w, r, &request); err != nil {
-				writeError(w, http.StatusBadRequest, "invalid JSON body")
-				return
-			}
-		}
-		result, err := hub.StartHubUserTOTP(r.Context(), hubapp.StartHubUserTOTPInput{
-			UserID: chi.URLParam(r, "id"),
-			Issuer: request.Issuer,
-		})
-		if err != nil {
-			writeHubError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"user": hubUserRecord(result.User),
-			"enrollment": hubUserTOTPEnrollmentResponse{
-				OTPAuthURL:    result.OTPAuthURL,
-				QRCodeDataURL: result.QRCodeDataURL,
-				Secret:        result.Secret,
-			},
-		})
-	}
-}
-
-func verifyHubUserTOTPHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if hub == nil {
-			writeError(w, http.StatusServiceUnavailable, "hub is not configured")
-			return
-		}
-		var request verifyHubUserTOTPRequest
-		if err := decodeJSONBody(w, r, &request); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON body")
-			return
-		}
-		allowed, err := allowHubAuthAttempt(r, hub, options, "totp-admin:"+chi.URLParam(r, "id"))
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not check authentication rate limit")
-			return
-		}
-		if !allowed {
-			writeError(w, http.StatusTooManyRequests, "too many authentication attempts")
-			return
-		}
-		result, err := hub.VerifyHubUserTOTP(r.Context(), hubapp.VerifyHubUserTOTPInput{
-			UserID: chi.URLParam(r, "id"),
-			Code:   request.Code,
-		})
-		if err != nil {
-			status := hubErrorStatus(err)
-			if errors.Is(err, hubapp.ErrHubTOTPInvalidCode) || errors.Is(err, hubapp.ErrHubTOTPNoPending) {
-				status = http.StatusUnauthorized
-			}
-			if errors.Is(err, hubapp.ErrHubTOTPChanged) {
-				status = http.StatusConflict
-			}
-			writeError(w, status, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"user": hubUserRecord(result.User),
-		})
-	}
-}
-
-func disableHubUserTOTPHandler(hub *hubapp.Hub) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if hub == nil {
-			writeError(w, http.StatusServiceUnavailable, "hub is not configured")
-			return
-		}
-		result, err := hub.DisableHubUserTOTP(r.Context(), hubapp.DisableHubUserTOTPInput{
-			UserID: chi.URLParam(r, "id"),
-		})
-		if err != nil {
-			writeHubError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"user": hubUserRecord(result.User),
-		})
 	}
 }
 
@@ -2804,90 +2441,6 @@ func parseQueryLimit(r *http.Request, fallback int) (int, error) {
 	return limit, nil
 }
 
-type hubAuthRateLimiter struct {
-	mu        sync.Mutex
-	limit     int
-	window    time.Duration
-	lastSweep time.Time
-	attempts  map[string][]time.Time
-}
-
-func newHubAuthRateLimiter(limit int, window time.Duration) *hubAuthRateLimiter {
-	return &hubAuthRateLimiter{
-		limit:    limit,
-		window:   window,
-		attempts: map[string][]time.Time{},
-	}
-}
-
-func allowHubAuthAttempt(r *http.Request, hub *hubapp.Hub, options HubOptions, routeKey string) (bool, error) {
-	now := time.Now().UTC()
-	if options.Now != nil {
-		now = options.Now().UTC()
-	}
-	ip := requestRemoteIP(r)
-	remote := "unknown"
-	if ip != nil {
-		remote = ip.String()
-	}
-	key := remote + "|" + routeKey
-	if hub != nil {
-		allowed, err := hub.AllowRateLimit(r.Context(), "auth:"+key, defaultAuthRateLimit, defaultAuthRateWindow)
-		if err != nil || !allowed {
-			return allowed, err
-		}
-	}
-	return options.authRateLimiter.allow(key, now), nil
-}
-
-func (l *hubAuthRateLimiter) allow(key string, now time.Time) bool {
-	if l == nil {
-		return true
-	}
-	if l.limit <= 0 {
-		l.limit = 10
-	}
-	if l.window <= 0 {
-		l.window = time.Minute
-	}
-	cutoff := now.Add(-l.window)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.lastSweep.IsZero() || now.Sub(l.lastSweep) >= l.window {
-		l.sweepLocked(cutoff)
-		l.lastSweep = now
-	}
-	items := l.attempts[key]
-	kept := items[:0]
-	for _, at := range items {
-		if at.After(cutoff) {
-			kept = append(kept, at)
-		}
-	}
-	if len(kept) >= l.limit {
-		l.attempts[key] = kept
-		return false
-	}
-	l.attempts[key] = append(kept, now)
-	return true
-}
-
-func (l *hubAuthRateLimiter) sweepLocked(cutoff time.Time) {
-	for key, items := range l.attempts {
-		kept := items[:0]
-		for _, at := range items {
-			if at.After(cutoff) {
-				kept = append(kept, at)
-			}
-		}
-		if len(kept) == 0 {
-			delete(l.attempts, key)
-			continue
-		}
-		l.attempts[key] = kept
-	}
-}
-
 func hubFindingRecord(finding domain.HubFinding) hubFindingResponse {
 	metadata := nonNilResponseMap(finding.Metadata)
 	return hubFindingResponse{
@@ -3143,19 +2696,19 @@ func browserScriptAllowlistEntryRecord(entry domain.BrowserScriptAllowlistEntry)
 
 func hubUserRecord(user domain.HubUser) hubUserResponse {
 	return hubUserResponse{
-		ID:                   string(user.ID),
-		Email:                user.Email,
-		DisplayName:          user.DisplayName,
-		AccessLevel:          user.AccessLevel,
-		Status:               user.Status,
-		TwoFactorRequired:    user.TwoFactorRequired,
-		TwoFactorEnabled:     user.TwoFactorEnabled,
-		TwoFactorPending:     strings.TrimSpace(user.PendingTOTPSecretCiphertext) != "",
-		TOTPEnrolledAt:       user.TOTPEnrolledAt,
-		PendingTOTPStartedAt: user.PendingTOTPStartedAt,
-		LastLoginAt:          user.LastLoginAt,
-		CreatedAt:            user.CreatedAt,
-		UpdatedAt:            user.UpdatedAt,
+		ID:                string(user.ID),
+		Email:             user.Email,
+		DisplayName:       user.DisplayName,
+		AccessLevel:       user.AccessLevel,
+		Status:            user.Status,
+		TwoFactorRequired: user.TwoFactorRequired,
+		TwoFactorEnabled:  user.TOTPEnabled(),
+		TOTPEnrolledAt:    user.TOTPEnabledAt,
+		HasPassword:       user.HasPassword(),
+		IdentityLinked:    user.IdentityLinked,
+		LastLoginAt:       user.LastLoginAt,
+		CreatedAt:         user.CreatedAt,
+		UpdatedAt:         user.UpdatedAt,
 	}
 }
 
@@ -3285,7 +2838,7 @@ func requireHubUser(w http.ResponseWriter, r *http.Request, hub *hubapp.Hub, opt
 		writeError(w, http.StatusUnauthorized, hubapp.ErrHubAuthBootstrapNeeded.Error())
 		return domain.HubUser{}, false
 	}
-	user, ok, err := authenticatedHubUser(r, hub, options)
+	user, session, ok, err := hub.HubSessionUser(r.Context(), hubSessionToken(r), options.Now())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not check session")
 		return domain.HubUser{}, false
@@ -3294,7 +2847,7 @@ func requireHubUser(w http.ResponseWriter, r *http.Request, hub *hubapp.Hub, opt
 		writeError(w, http.StatusUnauthorized, hubapp.ErrHubAuthRequired.Error())
 		return domain.HubUser{}, false
 	}
-	if !hubUserDashboardReady(user) {
+	if !hubapp.HubSessionReady(user, session) {
 		writeError(w, http.StatusForbidden, "2FA enrollment required")
 		return domain.HubUser{}, false
 	}
@@ -3307,42 +2860,6 @@ func requireHubUser(w http.ResponseWriter, r *http.Request, hub *hubapp.Hub, opt
 		return domain.HubUser{}, false
 	}
 	return user, true
-}
-
-func requireHubSession(w http.ResponseWriter, r *http.Request, hub *hubapp.Hub, options HubOptions) (domain.HubUser, bool) {
-	if hub == nil {
-		writeError(w, http.StatusServiceUnavailable, "hub is not configured")
-		return domain.HubUser{}, false
-	}
-	if !hub.HubUsersConfigured() {
-		writeError(w, http.StatusUnauthorized, hubapp.ErrHubAuthRequired.Error())
-		return domain.HubUser{}, false
-	}
-	user, ok, err := authenticatedHubUser(r, hub, options)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not check session")
-		return domain.HubUser{}, false
-	}
-	if !ok {
-		writeError(w, http.StatusUnauthorized, hubapp.ErrHubAuthRequired.Error())
-		return domain.HubUser{}, false
-	}
-	return user, true
-}
-
-func authenticatedHubUser(r *http.Request, hub *hubapp.Hub, options HubOptions) (domain.HubUser, bool, error) {
-	cookie, err := r.Cookie(hubSessionCookieName)
-	if err != nil || strings.TrimSpace(cookie.Value) == "" {
-		return domain.HubUser{}, false, nil
-	}
-	return hub.HubUserForSession(r.Context(), cookie.Value, options.Now().UTC())
-}
-
-func hubUserDashboardReady(user domain.HubUser) bool {
-	if !user.TwoFactorRequired {
-		return true
-	}
-	return user.TwoFactorEnabled && strings.TrimSpace(user.TOTPSecretCiphertext) != ""
 }
 
 func hubSessionToken(r *http.Request) string {

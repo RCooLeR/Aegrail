@@ -19,9 +19,9 @@
 - File ignore rules created from dashboard findings.
 - Deployment markers with expected rollout context.
 - Lazy traffic, IP detail/policy, User-Agent detail, and bot/crawler dashboard APIs.
-- Users, access levels, sessions, and pending TOTP verification before activation.
-- TOTP replay protection and login/TOTP endpoint rate limiting.
-- Login failure lockout and authentication audit events.
+- Users, access levels and sessions on kit `webauth` (argon2id, digest-only session tokens, TOTP with a stored last step), on web-kit's shared sign-in API.
+- Sign in with Google through kit `webauth/federation`, linked by exact issuer and subject.
+- First-visit owner setup, sign-in rate limits, failure lockout and authentication audit events.
 - Model analysis queue and persisted prompt/evidence/report provenance.
 - Finding-specific model-analysis report listing filtered in PostgreSQL.
 - Dashboard static serving from built assets.

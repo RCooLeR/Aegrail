@@ -241,25 +241,28 @@ type BrowserScriptAllowlistStatusUpdate struct {
 }
 
 type HubUser struct {
-	ID                          ID
-	Email                       string
-	DisplayName                 string
-	AccessLevel                 string
-	Status                      string
-	PasswordHash                string
-	PasswordSetAt               *time.Time
-	TwoFactorRequired           bool
-	TwoFactorEnabled            bool
-	TOTPSecretCiphertext        string
-	TOTPEnrolledAt              *time.Time
-	PendingTOTPSecretCiphertext string
-	PendingTOTPStartedAt        *time.Time
-	LastLoginAt                 *time.Time
-	FailedLoginAttempts         int
-	LockedUntil                 *time.Time
-	CreatedAt                   time.Time
-	UpdatedAt                   time.Time
+	ID                  ID
+	Email               string
+	DisplayName         string
+	AccessLevel         string
+	Status              string
+	PasswordHash        string
+	PasswordSetAt       *time.Time
+	TwoFactorRequired   bool
+	TOTPEnabledAt       *time.Time
+	IdentityLinked      bool
+	LastLoginAt         *time.Time
+	FailedLoginAttempts int
+	LockedUntil         *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
+
+// TOTPEnabled reports whether the account has an authenticator app turned on.
+func (u HubUser) TOTPEnabled() bool { return u.TOTPEnabledAt != nil }
+
+// HasPassword reports whether the account can sign in with a password.
+func (u HubUser) HasPassword() bool { return u.PasswordHash != "" }
 
 type HubUserUpdate struct {
 	DisplayName       string
@@ -268,23 +271,37 @@ type HubUserUpdate struct {
 	TwoFactorRequired bool
 }
 
-type HubUserTOTPStart struct {
+// HubUserTOTP is the authenticator state of one account. The seeds are sealed.
+type HubUserTOTP struct {
+	SecretCiphertext        string
+	EnabledAt               *time.Time
+	LastCounter             *int64
 	PendingSecretCiphertext string
-	StartedAt               time.Time
+	PendingTokenHash        []byte
+	PendingUntil            *time.Time
 }
 
-type HubUserTOTPActivation struct {
-	ActiveSecretCiphertext          string
-	ExpectedPendingSecretCiphertext string
-	EnrolledAt                      time.Time
+// HubUserIdentity links an account to the exact issuer and subject of an OpenID Connect identity.
+type HubUserIdentity struct {
+	UserID   ID
+	Issuer   string
+	Subject  string
+	LinkedBy string
+	LinkedAt time.Time
 }
+
+// Ways a dashboard session can start.
+const (
+	HubSessionMethodPassword   = "password"
+	HubSessionMethodFederation = "federation"
+)
 
 type HubUserSession struct {
 	ID         ID
 	UserID     ID
-	TokenHash  string
+	TokenHash  []byte
+	Method     string
 	ExpiresAt  time.Time
-	RevokedAt  *time.Time
 	CreatedAt  time.Time
 	LastSeenAt time.Time
 }

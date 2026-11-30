@@ -82,6 +82,9 @@ type HTTPConfig struct {
 }
 
 type HubConfig struct {
+	// OIDCConfigFile names kit's OpenID Connect client file for Sign in with Google; empty turns
+	// it off.
+	OIDCConfigFile            string
 	WirePrivateKey            string
 	WireTimestampSkew         time.Duration
 	UserSecretKey             string
@@ -165,6 +168,7 @@ func LoadConfig() Config {
 			WirePrivateKey:            envString("AEGRAIL_HUB_WIRE_PRIVATE_KEY", ""),
 			WireTimestampSkew:         envDuration("AEGRAIL_HUB_WIRE_TIMESTAMP_SKEW", 5*time.Minute),
 			UserSecretKey:             envString("AEGRAIL_HUB_USER_SECRET", ""),
+			OIDCConfigFile:            envString("AEGRAIL_HUB_OIDC_CONFIG_FILE", ""),
 			TrustedProxyCIDRs:         trustedProxies.Networks,
 			TrustedProxyErrors:        trustedProxies.Errors,
 			ModelAnalysisAuto:         envBool("AEGRAIL_MODEL_ANALYSIS_AUTO", true),
@@ -202,11 +206,25 @@ func (c Config) ValidateServe() error {
 	if strings.TrimSpace(c.Hub.UserSecretKey) == "" {
 		issues = append(issues, "AEGRAIL_HUB_USER_SECRET is required")
 	}
+	if err := c.validateFederation(); err != nil {
+		issues = append(issues, err.Error())
+	}
 	if len(c.Hub.TrustedProxyErrors) > 0 {
 		issues = append(issues, fmt.Sprintf("AEGRAIL_TRUSTED_PROXY_CIDRS contains invalid entries: %s", strings.Join(c.Hub.TrustedProxyErrors, "; ")))
 	}
 	if len(issues) > 0 {
 		return errors.New(strings.Join(issues, "; "))
+	}
+	return nil
+}
+
+// validateFederation checks that Sign in with Google has the public URL its callback is built from.
+func (c Config) validateFederation() error {
+	if strings.TrimSpace(c.Hub.OIDCConfigFile) == "" {
+		return nil
+	}
+	if _, err := ParsePublicURL(c.Notifications.PublicURL); err != nil {
+		return errors.New("AEGRAIL_HUB_OIDC_CONFIG_FILE needs " + err.Error())
 	}
 	return nil
 }

@@ -2,67 +2,89 @@ package hub
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/hmac"
-	"crypto/pbkdf2"
-	"crypto/rand"
-	"crypto/sha1"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base32"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/hex"
 	"errors"
-	"fmt"
-	"hash"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/RCooLeR/kit/webauth"
 	"github.com/rcooler/aegrail/hub/internal/domain"
+	"github.com/rcooler/aegrail/hub/internal/ports"
 )
 
+// Dashboard sign-in. kit webauth does the cryptography (argon2id, session tokens, TOTP); the Hub
+// keeps the accounts, sessions, lockout, audit and the rules of who may sign in how.
+
 const (
-	hubPasswordHashAlgorithm = "pbkdf2-sha256"
-	hubPasswordHashVersion   = "v1"
-	hubPasswordIterations    = 210000
-	hubPasswordKeyLength     = 32
-	hubPasswordSaltLength    = 16
 	HubSessionTTL            = 12 * time.Hour
 	HubSessionTouchInterval  = time.Minute
 	HubLoginLockoutThreshold = 10
 	HubLoginLockoutDuration  = 15 * time.Minute
+	HubPasswordMinLength     = 12
+
+	// maxPasswordChecks bounds the argon2id verifications running at once: each holds 64 MiB.
+	maxPasswordChecks = 2
+	// passwordCheckWait is how long a sign-in waits for a free verification slot.
+	passwordCheckWait = 10 * time.Second
 )
 
 var (
-	ErrHubAuthRequired        = errors.New("authentication required")
-	ErrHubAuthForbidden       = errors.New("insufficient access")
-	ErrHubAuthBootstrapNeeded = errors.New("hub user bootstrap required")
-	ErrHubInvalidCredentials  = errors.New("invalid email or password")
-	ErrHubMFARequired         = errors.New("mfa required")
+	ErrHubAuthRequired         = errors.New("authentication required")
+	ErrHubAuthForbidden        = errors.New("insufficient access")
+	ErrHubAuthBootstrapNeeded  = errors.New("hub user bootstrap required")
+	ErrHubInvalidCredentials   = errors.New("invalid email or password")
+	ErrHubAuthenticatorNeeded  = errors.New("authenticator code required")
+	ErrHubInvalidCode          = errors.New("invalid authenticator code")
+	ErrHubTooManyAttempts      = errors.New("too many sign-in attempts")
+	ErrHubSetupDone            = errors.New("hub setup was already completed")
+	ErrHubIdentityNotLinked    = errors.New("identity is not linked to an active account")
+	ErrHubIdentityConflict     = ports.ErrHubIdentityConflict
+	ErrHubOnlySignIn           = errors.New("single sign-on is the account's only sign-in")
+	ErrHubAuthenticatorOn      = errors.New("authenticator already on")
+	ErrHubNoAuthenticator      = errors.New("no authenticator")
+	ErrHubAuthenticatorBlocked = errors.New("authenticator unavailable")
+	ErrHubTOTPSetupExpired     = ports.ErrHubTOTPSetupExpired
 )
 
-type totpReplayKey struct {
-	UserID  domain.ID
-	Counter int64
+// SignInResult is a fresh session: the cookie token is returned once, only its digest is stored.
+type SignInResult struct {
+	User      domain.HubUser
+	Session   domain.HubUserSession
+	Token     string
+	ExpiresAt time.Time
 }
 
-type LoginHubUserInput struct {
-	Email     string
-	Password  string
-	TOTPCode  string
+// AuthRequest is where a sign-in request came from, for the audit.
+type AuthRequest struct {
 	Now       time.Time
 	RemoteIP  string
 	UserAgent string
 }
 
-type LoginHubUserResult struct {
-	User      domain.HubUser
-	Session   domain.HubUserSession
-	Token     string
-	ExpiresAt time.Time
+func (r AuthRequest) now() time.Time {
+	if r.Now.IsZero() {
+		return time.Now().UTC()
+	}
+	return r.Now.UTC()
+}
+
+type PasswordSignInInput struct {
+	AuthRequest
+	Email    string
+	Password string
+	Code     string
+}
+
+type IdentitySignInInput struct {
+	AuthRequest
+	Issuer  string
+	Subject string
+}
+
+type SetUpFirstOwnerInput struct {
+	AuthRequest
+	Email       string
+	DisplayName string
+	Password    string
 }
 
 func (h *Hub) HubUsersConfigured() bool {
@@ -76,6 +98,8 @@ func (h *Hub) CountHubUsers(ctx context.Context) (int, error) {
 	return h.users.CountHubUsers(ctx)
 }
 
+// HubUsersExist reports whether any account exists. Once true it is cached: the last owner cannot
+// be removed, so accounts never disappear while the Hub runs.
 func (h *Hub) HubUsersExist(ctx context.Context) (bool, error) {
 	if h == nil || h.users == nil {
 		return false, nil
@@ -98,197 +122,255 @@ func (h *Hub) HubUsersExist(ctx context.Context) (bool, error) {
 }
 
 func (h *Hub) markHubUsersExist() {
-	if h == nil {
-		return
-	}
 	h.usersExistMu.Lock()
 	h.usersExist = true
 	h.usersExistMu.Unlock()
 }
 
 func (h *Hub) markHubUsersUnknown() {
-	if h == nil {
-		return
-	}
 	h.usersExistMu.Lock()
 	h.usersExist = false
 	h.usersExistMu.Unlock()
 }
 
-func (h *Hub) LoginHubUser(ctx context.Context, input LoginHubUserInput) (LoginHubUserResult, error) {
+// SetUpFirstOwner creates the first account, an active owner who must turn an authenticator on,
+// and signs it in. It works only while no account exists; afterwards ErrHubSetupDone.
+func (h *Hub) SetUpFirstOwner(ctx context.Context, input SetUpFirstOwnerInput) (SignInResult, error) {
 	if h.users == nil {
-		return LoginHubUserResult{}, errors.New("hub user repository is not configured")
+		return SignInResult{}, errors.New("hub user repository is not configured")
+	}
+	if exists, err := h.HubUsersExist(ctx); err != nil {
+		return SignInResult{}, err
+	} else if exists {
+		return SignInResult{}, ErrHubSetupDone
 	}
 	email, err := normalizeHubUserEmail(input.Email)
 	if err != nil {
-		return LoginHubUserResult{}, ErrHubInvalidCredentials
+		return SignInResult{}, err
 	}
-	now := input.Now.UTC()
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	user, ok, err := h.users.FindHubUserByEmail(ctx, email)
+	now := input.now()
+	passwordHash, err := h.hashHubPassword(ctx, input.Password)
 	if err != nil {
-		return LoginHubUserResult{}, err
+		return SignInResult{}, err
 	}
-	if !ok {
-		if err := h.recordHubAuthEvent(ctx, domain.HubAuthEvent{
-			EmailNormalized: email,
-			Event:           "login_failure",
-			RemoteIP:        input.RemoteIP,
-			UserAgent:       input.UserAgent,
-			CreatedAt:       now,
-		}); err != nil {
-			return LoginHubUserResult{}, err
-		}
-		return LoginHubUserResult{}, ErrHubInvalidCredentials
-	}
-	if user.LockedUntil != nil && user.LockedUntil.After(now) {
-		if err := h.recordHubAuthEvent(ctx, domain.HubAuthEvent{
-			UserID:          user.ID,
-			EmailNormalized: email,
-			Event:           "login_failure",
-			RemoteIP:        input.RemoteIP,
-			UserAgent:       input.UserAgent,
-			CreatedAt:       now,
-		}); err != nil {
-			return LoginHubUserResult{}, err
-		}
-		return LoginHubUserResult{}, ErrHubInvalidCredentials
-	}
-	if user.Status != "active" || !verifyHubPassword(input.Password, user.PasswordHash) {
-		if err := h.registerHubLoginFailure(ctx, user, email, "login_failure", input.RemoteIP, input.UserAgent, now); err != nil {
-			return LoginHubUserResult{}, err
-		}
-		return LoginHubUserResult{}, ErrHubInvalidCredentials
-	}
-	if user.TwoFactorEnabled && strings.TrimSpace(user.TOTPSecretCiphertext) != "" {
-		if strings.TrimSpace(input.TOTPCode) == "" {
-			return LoginHubUserResult{}, ErrHubMFARequired
-		}
-		valid, err := h.verifyHubUserTOTP(user, input.TOTPCode, input.Now)
-		if err != nil {
-			return LoginHubUserResult{}, err
-		}
-		if !valid {
-			if err := h.registerHubLoginFailure(ctx, user, email, "totp_failure", input.RemoteIP, input.UserAgent, now); err != nil {
-				return LoginHubUserResult{}, err
-			}
-			return LoginHubUserResult{}, ErrHubMFARequired
-		}
-	}
-
-	if err := h.users.ResetHubLoginFailures(ctx, user.ID); err != nil {
-		return LoginHubUserResult{}, err
-	}
-	token, tokenHash, err := newHubSessionToken()
-	if err != nil {
-		return LoginHubUserResult{}, err
-	}
-	session, err := h.users.SaveHubUserSession(ctx, domain.HubUserSession{
-		UserID:     user.ID,
-		TokenHash:  tokenHash,
-		ExpiresAt:  now.Add(HubSessionTTL),
-		CreatedAt:  now,
-		LastSeenAt: now,
+	user, created, err := h.users.CreateFirstHubUser(ctx, domain.HubUser{
+		Email:             email,
+		DisplayName:       strings.TrimSpace(input.DisplayName),
+		AccessLevel:       "owner",
+		Status:            "active",
+		PasswordHash:      passwordHash,
+		PasswordSetAt:     &now,
+		TwoFactorRequired: true,
 	})
 	if err != nil {
-		return LoginHubUserResult{}, err
+		return SignInResult{}, err
 	}
-	if err := h.recordHubAuthEvent(ctx, domain.HubAuthEvent{
-		UserID:          user.ID,
-		EmailNormalized: email,
-		Event:           "login_success",
-		RemoteIP:        input.RemoteIP,
-		UserAgent:       input.UserAgent,
-		CreatedAt:       now,
-	}); err != nil {
-		return LoginHubUserResult{}, err
+	if !created {
+		h.markHubUsersExist()
+		return SignInResult{}, ErrHubSetupDone
 	}
-	user.LastLoginAt = &now
-	return LoginHubUserResult{
-		User:      user,
-		Session:   session,
-		Token:     token,
-		ExpiresAt: session.ExpiresAt,
-	}, nil
+	h.markHubUsersExist()
+	if err := h.recordHubAuthEvent(ctx, user.ID, email, "setup_completed", input.AuthRequest); err != nil {
+		return SignInResult{}, err
+	}
+	return h.startHubSession(ctx, user, domain.HubSessionMethodPassword, input.AuthRequest)
 }
 
-func (h *Hub) registerHubLoginFailure(ctx context.Context, user domain.HubUser, email string, event string, remoteIP string, userAgent string, now time.Time) error {
-	updated, locked, err := h.users.RegisterHubLoginFailure(ctx, user.ID, now, HubLoginLockoutThreshold, HubLoginLockoutDuration)
+// SignInWithPassword checks the password and, when the account has an authenticator, the code.
+// Every failure the caller shows is ErrHubInvalidCredentials, ErrHubAuthenticatorNeeded,
+// ErrHubInvalidCode or ErrHubTooManyAttempts; an unknown email costs the same argon2id work.
+func (h *Hub) SignInWithPassword(ctx context.Context, input PasswordSignInInput) (SignInResult, error) {
+	if h.users == nil {
+		return SignInResult{}, errors.New("hub user repository is not configured")
+	}
+	now := input.now()
+	email, err := normalizeHubUserEmail(input.Email)
+	if err != nil {
+		_ = h.burnPasswordCheck(ctx, input.Password)
+		return SignInResult{}, ErrHubInvalidCredentials
+	}
+	user, err := h.checkHubPassword(ctx, email, input.Password, input.AuthRequest)
+	if err != nil {
+		return SignInResult{}, err
+	}
+	if user.TOTPEnabled() {
+		code := normalizeTOTPCode(input.Code)
+		if code == "" {
+			return SignInResult{}, ErrHubAuthenticatorNeeded
+		}
+		ok, err := h.acceptHubTOTPCode(ctx, user.ID, code, now)
+		if err != nil {
+			return SignInResult{}, err
+		}
+		if !ok {
+			if err := h.registerHubLoginFailure(ctx, user, "totp_failure", input.AuthRequest); err != nil {
+				return SignInResult{}, err
+			}
+			return SignInResult{}, ErrHubInvalidCode
+		}
+	}
+	if err := h.users.RecordHubLogin(ctx, user.ID, now); err != nil {
+		return SignInResult{}, err
+	}
+	if err := h.recordHubAuthEvent(ctx, user.ID, user.Email, "login_success", input.AuthRequest); err != nil {
+		return SignInResult{}, err
+	}
+	return h.startHubSession(ctx, user, domain.HubSessionMethodPassword, input.AuthRequest)
+}
+
+// SignInWithIdentity starts a session for the active account linked to the exact issuer and
+// subject. An unlinked identity gets ErrHubIdentityNotLinked; an email address links nothing.
+func (h *Hub) SignInWithIdentity(ctx context.Context, input IdentitySignInInput) (SignInResult, error) {
+	if h.users == nil {
+		return SignInResult{}, errors.New("hub user repository is not configured")
+	}
+	user, ok, err := h.users.FindHubUserByIdentity(ctx, input.Issuer, input.Subject)
+	if err != nil {
+		return SignInResult{}, err
+	}
+	if !ok || user.Status != "active" {
+		if err := h.recordHubAuthEvent(ctx, user.ID, user.Email, "federation_failure", input.AuthRequest); err != nil {
+			return SignInResult{}, err
+		}
+		return SignInResult{}, ErrHubIdentityNotLinked
+	}
+	if err := h.users.RecordHubLogin(ctx, user.ID, input.now()); err != nil {
+		return SignInResult{}, err
+	}
+	if err := h.recordHubAuthEvent(ctx, user.ID, user.Email, "federation_sign_in", input.AuthRequest); err != nil {
+		return SignInResult{}, err
+	}
+	return h.startHubSession(ctx, user, domain.HubSessionMethodFederation, input.AuthRequest)
+}
+
+// checkHubPassword verifies the account's password within the lockout and the verification
+// limit. It is the only path that runs argon2id against a stored hash.
+func (h *Hub) checkHubPassword(ctx context.Context, email string, password string, request AuthRequest) (domain.HubUser, error) {
+	now := request.now()
+	user, ok, err := h.users.FindHubUserByEmail(ctx, email)
+	if err != nil {
+		return domain.HubUser{}, err
+	}
+	if !ok {
+		if err := h.burnPasswordCheck(ctx, password); err != nil {
+			return domain.HubUser{}, err
+		}
+		if err := h.recordHubAuthEvent(ctx, "", email, "login_failure", request); err != nil {
+			return domain.HubUser{}, err
+		}
+		return domain.HubUser{}, ErrHubInvalidCredentials
+	}
+	if user.LockedUntil != nil && user.LockedUntil.After(now) {
+		if err := h.recordHubAuthEvent(ctx, user.ID, email, "login_failure", request); err != nil {
+			return domain.HubUser{}, err
+		}
+		return domain.HubUser{}, ErrHubInvalidCredentials
+	}
+	matched := false
+	if user.Status == "active" && user.HasPassword() {
+		matched, err = h.verifyHubPassword(ctx, password, user.PasswordHash)
+		if err != nil {
+			return domain.HubUser{}, err
+		}
+	} else if err := h.burnPasswordCheck(ctx, password); err != nil {
+		return domain.HubUser{}, err
+	}
+	if !matched {
+		if err := h.registerHubLoginFailure(ctx, user, "login_failure", request); err != nil {
+			return domain.HubUser{}, err
+		}
+		return domain.HubUser{}, ErrHubInvalidCredentials
+	}
+	return user, nil
+}
+
+func (h *Hub) registerHubLoginFailure(ctx context.Context, user domain.HubUser, event string, request AuthRequest) error {
+	_, locked, err := h.users.RegisterHubLoginFailure(ctx, user.ID, request.now(), HubLoginLockoutThreshold, HubLoginLockoutDuration)
 	if err != nil {
 		return err
 	}
-	if err := h.recordHubAuthEvent(ctx, domain.HubAuthEvent{
-		UserID:          user.ID,
-		EmailNormalized: email,
-		Event:           event,
-		RemoteIP:        remoteIP,
-		UserAgent:       userAgent,
-		CreatedAt:       now,
-	}); err != nil {
+	if err := h.recordHubAuthEvent(ctx, user.ID, user.Email, event, request); err != nil {
 		return err
 	}
 	if locked {
-		return h.recordHubAuthEvent(ctx, domain.HubAuthEvent{
-			UserID:          updated.ID,
-			EmailNormalized: email,
-			Event:           "lockout",
-			RemoteIP:        remoteIP,
-			UserAgent:       userAgent,
-			CreatedAt:       now,
-		})
+		return h.recordHubAuthEvent(ctx, user.ID, user.Email, "lockout", request)
 	}
 	return nil
 }
 
-func (h *Hub) recordHubAuthEvent(ctx context.Context, event domain.HubAuthEvent) error {
+func (h *Hub) recordHubAuthEvent(ctx context.Context, userID domain.ID, email string, event string, request AuthRequest) error {
 	if h == nil || h.users == nil {
 		return nil
 	}
-	event.EmailNormalized = strings.ToLower(strings.TrimSpace(event.EmailNormalized))
-	event.Event = strings.TrimSpace(event.Event)
-	event.RemoteIP = strings.TrimSpace(event.RemoteIP)
-	event.UserAgent = strings.TrimSpace(event.UserAgent)
-	if event.CreatedAt.IsZero() {
-		event.CreatedAt = time.Now().UTC()
-	}
-	return h.users.SaveHubAuthEvent(ctx, event)
+	return h.users.SaveHubAuthEvent(ctx, domain.HubAuthEvent{
+		UserID:          userID,
+		EmailNormalized: strings.ToLower(strings.TrimSpace(email)),
+		Event:           event,
+		RemoteIP:        strings.TrimSpace(request.RemoteIP),
+		UserAgent:       strings.TrimSpace(request.UserAgent),
+		CreatedAt:       request.now(),
+	})
 }
 
-func (h *Hub) HubUserForSession(ctx context.Context, token string, now time.Time) (domain.HubUser, bool, error) {
+func (h *Hub) startHubSession(ctx context.Context, user domain.HubUser, method string, request AuthRequest) (SignInResult, error) {
+	token, tokenHash, err := webauth.NewToken()
+	if err != nil {
+		return SignInResult{}, err
+	}
+	now := request.now()
+	session := domain.HubUserSession{
+		UserID:     user.ID,
+		TokenHash:  tokenHash,
+		Method:     method,
+		ExpiresAt:  now.Add(HubSessionTTL),
+		CreatedAt:  now,
+		LastSeenAt: now,
+	}
+	if err := h.users.CreateHubUserSession(ctx, session); err != nil {
+		return SignInResult{}, err
+	}
+	user.LastLoginAt = &now
+	return SignInResult{User: user, Session: session, Token: token, ExpiresAt: session.ExpiresAt}, nil
+}
+
+// HubSessionUser returns the active account and session of a cookie token.
+func (h *Hub) HubSessionUser(ctx context.Context, token string, now time.Time) (domain.HubUser, domain.HubUserSession, bool, error) {
 	if h.users == nil {
-		return domain.HubUser{}, false, nil
+		return domain.HubUser{}, domain.HubUserSession{}, false, nil
 	}
 	token = strings.TrimSpace(token)
 	if token == "" {
-		return domain.HubUser{}, false, nil
+		return domain.HubUser{}, domain.HubUserSession{}, false, nil
 	}
 	if now.IsZero() {
-		now = time.Now().UTC()
+		now = time.Now()
 	}
-	tokenHash := hashHubSessionToken(token)
 	now = now.UTC()
+	tokenHash := webauth.HashToken(token)
 	user, session, ok, err := h.users.FindHubUserBySessionTokenHash(ctx, tokenHash, now)
 	if err != nil || !ok {
-		return domain.HubUser{}, false, err
+		return domain.HubUser{}, domain.HubUserSession{}, false, err
 	}
 	if user.Status != "active" {
-		return domain.HubUser{}, false, nil
+		return domain.HubUser{}, domain.HubUserSession{}, false, nil
 	}
 	if session.LastSeenAt.IsZero() || now.Sub(session.LastSeenAt.UTC()) >= HubSessionTouchInterval {
 		if err := h.users.TouchHubUserSession(ctx, tokenHash, now); err != nil {
-			return domain.HubUser{}, false, err
+			return domain.HubUser{}, domain.HubUserSession{}, false, err
 		}
 	}
-	return user, true, nil
+	return user, session, true, nil
 }
 
-func (h *Hub) LogoutHubUser(ctx context.Context, token string, now time.Time) error {
-	return h.LogoutHubUserWithAudit(ctx, token, now, "", "")
+// HubSessionReady reports whether a session may use the dashboard. An account that requires a
+// second factor and has no authenticator yet may only turn one on, unless the session came through
+// a linked identity: the Google account's own sign-in counts as strong enough.
+func HubSessionReady(user domain.HubUser, session domain.HubUserSession) bool {
+	return !user.TwoFactorRequired || user.TOTPEnabled() || session.Method == domain.HubSessionMethodFederation
 }
 
-func (h *Hub) LogoutHubUserWithAudit(ctx context.Context, token string, now time.Time, remoteIP string, userAgent string) error {
+// SignOut ends the session of a cookie token.
+func (h *Hub) SignOut(ctx context.Context, token string, request AuthRequest) error {
 	if h.users == nil {
 		return nil
 	}
@@ -296,28 +378,40 @@ func (h *Hub) LogoutHubUserWithAudit(ctx context.Context, token string, now time
 	if token == "" {
 		return nil
 	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	tokenHash := hashHubSessionToken(token)
-	user, _, ok, err := h.users.FindHubUserBySessionTokenHash(ctx, tokenHash, now.UTC())
+	tokenHash := webauth.HashToken(token)
+	user, _, ok, err := h.users.FindHubUserBySessionTokenHash(ctx, tokenHash, request.now())
 	if err != nil {
 		return err
 	}
-	if err := h.users.RevokeHubUserSession(ctx, tokenHash, now.UTC()); err != nil {
+	if err := h.users.DeleteHubUserSession(ctx, tokenHash); err != nil {
 		return err
 	}
-	if ok {
-		return h.recordHubAuthEvent(ctx, domain.HubAuthEvent{
-			UserID:          user.ID,
-			EmailNormalized: user.Email,
-			Event:           "logout",
-			RemoteIP:        remoteIP,
-			UserAgent:       userAgent,
-			CreatedAt:       now.UTC(),
-		})
+	if !ok {
+		return nil
 	}
-	return nil
+	return h.recordHubAuthEvent(ctx, user.ID, user.Email, "logout", request)
+}
+
+// EndHubSession ends the session with this digest, if any: the session a browser had before it
+// signed in again through its identity.
+func (h *Hub) EndHubSession(ctx context.Context, tokenHash []byte) error {
+	if h.users == nil || len(tokenHash) == 0 {
+		return nil
+	}
+	return h.users.DeleteHubUserSession(ctx, tokenHash)
+}
+
+// SessionUserByHash returns the active account of a session digest, for a callback that carried
+// the digest of the session that started it.
+func (h *Hub) SessionUserByHash(ctx context.Context, tokenHash []byte, now time.Time) (domain.HubUser, bool, error) {
+	if h.users == nil || len(tokenHash) == 0 {
+		return domain.HubUser{}, false, nil
+	}
+	user, _, ok, err := h.users.FindHubUserBySessionTokenHash(ctx, tokenHash, now.UTC())
+	if err != nil || !ok || user.Status != "active" {
+		return domain.HubUser{}, false, err
+	}
+	return user, true, nil
 }
 
 func HubUserHasAccess(user domain.HubUser, minimum string) bool {
@@ -339,192 +433,57 @@ func hubAccessRank(level string) int {
 	}
 }
 
-func hashHubPassword(password string, now time.Time) (string, *time.Time, error) {
-	password = strings.TrimSpace(password)
-	if password == "" {
-		return "", nil, nil
+// hashHubPassword returns the argon2id hash of a new password of at least HubPasswordMinLength.
+func (h *Hub) hashHubPassword(ctx context.Context, password string) (string, error) {
+	if len([]rune(strings.TrimSpace(password))) < HubPasswordMinLength {
+		return "", errors.New("password must be at least 12 characters")
 	}
-	if len(password) < 12 {
-		return "", nil, errors.New("password must be at least 12 characters")
+	if err := h.acquirePasswordCheck(ctx); err != nil {
+		return "", err
 	}
-	var salt [hubPasswordSaltLength]byte
-	if _, err := rand.Read(salt[:]); err != nil {
-		return "", nil, err
-	}
-	key, err := pbkdf2.Key[hash.Hash](sha256.New, password, salt[:], hubPasswordIterations, hubPasswordKeyLength)
-	if err != nil {
-		return "", nil, err
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	setAt := now.UTC()
-	encoded := strings.Join([]string{
-		hubPasswordHashAlgorithm,
-		hubPasswordHashVersion,
-		strconv.Itoa(hubPasswordIterations),
-		base64.RawStdEncoding.EncodeToString(salt[:]),
-		base64.RawStdEncoding.EncodeToString(key),
-	}, "$")
-	return encoded, &setAt, nil
+	defer h.releasePasswordCheck()
+	return webauth.HashPassword(password)
 }
 
-func verifyHubPassword(password string, stored string) bool {
-	password = strings.TrimSpace(password)
-	stored = strings.TrimSpace(stored)
-	if password == "" || stored == "" {
-		return false
-	}
-	parts := strings.Split(stored, "$")
-	if len(parts) != 5 || parts[0] != hubPasswordHashAlgorithm || parts[1] != hubPasswordHashVersion {
-		return false
-	}
-	iterations, err := strconv.Atoi(parts[2])
-	if err != nil || iterations <= 0 {
-		return false
-	}
-	salt, err := base64.RawStdEncoding.DecodeString(parts[3])
-	if err != nil {
-		return false
-	}
-	expected, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil || len(expected) == 0 {
-		return false
-	}
-	actual, err := pbkdf2.Key[hash.Hash](sha256.New, password, salt, iterations, len(expected))
-	if err != nil {
-		return false
-	}
-	return subtle.ConstantTimeCompare(actual, expected) == 1
-}
-
-func newHubSessionToken() (string, string, error) {
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", "", err
-	}
-	token := base64.RawURLEncoding.EncodeToString(raw[:])
-	return token, hashHubSessionToken(token), nil
-}
-
-func hashHubSessionToken(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
-}
-
-func (h *Hub) verifyHubUserTOTP(user domain.HubUser, code string, at time.Time) (bool, error) {
-	code = strings.TrimSpace(strings.ReplaceAll(code, " ", ""))
-	if code == "" {
-		return false, nil
-	}
-	secret, err := decryptHubUserSecret(h.userSecretKey, user.TOTPSecretCiphertext)
-	if err != nil {
+func (h *Hub) verifyHubPassword(ctx context.Context, password string, encodedHash string) (bool, error) {
+	if err := h.acquirePasswordCheck(ctx); err != nil {
 		return false, err
 	}
-	return h.verifyAndConsumeTOTPCode(user.ID, secret, code, at), nil
+	defer h.releasePasswordCheck()
+	ok, err := webauth.VerifyPassword(password, encodedHash)
+	if errors.Is(err, webauth.ErrInvalidHash) {
+		// A stored hash this code cannot read signs nobody in; it is not a server failure.
+		return false, nil
+	}
+	return ok, err
 }
 
-func (h *Hub) verifyAndConsumeTOTPCode(userID domain.ID, secret string, code string, at time.Time) bool {
-	counter, ok := verifyTOTPCodeCounter(secret, code, at)
-	if !ok {
-		return false
+// burnPasswordCheck does the work of a verification for a request that has no hash to check, so
+// the answer time does not tell which emails exist.
+func (h *Hub) burnPasswordCheck(ctx context.Context, password string) error {
+	h.dummyHashOnce.Do(func() {
+		h.dummyHash, h.dummyHashErr = webauth.HashPassword("aegrail-unknown-account")
+	})
+	if h.dummyHashErr != nil {
+		return h.dummyHashErr
 	}
-	return h.consumeTOTPCode(userID, counter, at)
+	_, err := h.verifyHubPassword(ctx, password, h.dummyHash)
+	return err
 }
 
-func verifyTOTPCodeCounter(secret string, code string, at time.Time) (int64, bool) {
-	if at.IsZero() {
-		at = time.Now().UTC()
+func (h *Hub) acquirePasswordCheck(ctx context.Context) error {
+	timer := time.NewTimer(passwordCheckWait)
+	defer timer.Stop()
+	select {
+	case h.passwordChecks <- struct{}{}:
+		return nil
+	case <-timer.C:
+		return ErrHubTooManyAttempts
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	secret = strings.ToUpper(strings.TrimSpace(secret))
-	secretBytes, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
-	if err != nil {
-		return 0, false
-	}
-	counter := at.UTC().Unix() / 30
-	for offset := int64(-1); offset <= 1; offset++ {
-		if generateTOTPCode(secretBytes, uint64(counter+offset)) == code {
-			return counter + offset, true
-		}
-	}
-	return 0, false
 }
 
-func (h *Hub) consumeTOTPCode(userID domain.ID, counter int64, at time.Time) bool {
-	if h == nil {
-		return true
-	}
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	now := at.UTC()
-	h.totpReplayMu.Lock()
-	defer h.totpReplayMu.Unlock()
-	if h.totpReplay == nil {
-		h.totpReplay = map[totpReplayKey]time.Time{}
-	}
-	for key, expiresAt := range h.totpReplay {
-		if !expiresAt.After(now) {
-			delete(h.totpReplay, key)
-		}
-	}
-	key := totpReplayKey{UserID: userID, Counter: counter}
-	if expiresAt, exists := h.totpReplay[key]; exists && expiresAt.After(now) {
-		return false
-	}
-	h.totpReplay[key] = now.Add(90 * time.Second)
-	return true
-}
-
-func generateTOTPCode(secret []byte, counter uint64) string {
-	var counterBytes [8]byte
-	binary.BigEndian.PutUint64(counterBytes[:], counter)
-	mac := hmac.New(sha1.New, secret)
-	mac.Write(counterBytes[:])
-	sum := mac.Sum(nil)
-	offset := sum[len(sum)-1] & 0x0f
-	value := (uint32(sum[offset])&0x7f)<<24 |
-		(uint32(sum[offset+1])&0xff)<<16 |
-		(uint32(sum[offset+2])&0xff)<<8 |
-		(uint32(sum[offset+3]) & 0xff)
-	return fmt.Sprintf("%06d", value%1000000)
-}
-
-func decryptHubUserSecret(secretKey string, ciphertextValue string) (string, error) {
-	secretKey = strings.TrimSpace(secretKey)
-	if secretKey == "" {
-		return "", errors.New("AEGRAIL_HUB_USER_SECRET is required before verifying 2FA")
-	}
-	parts := strings.Split(strings.TrimSpace(ciphertextValue), ":")
-	if len(parts) != 3 || parts[0] != "v2" {
-		return "", errors.New("stored 2FA secret is invalid")
-	}
-	nonce, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return "", errors.New("stored 2FA nonce is invalid")
-	}
-	ciphertext, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return "", errors.New("stored 2FA ciphertext is invalid")
-	}
-	key, err := deriveHubUserSecretKey(secretKey)
-	if err != nil {
-		return "", err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	if len(nonce) != gcm.NonceSize() {
-		return "", errors.New("stored 2FA nonce is invalid")
-	}
-	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
-	if err != nil {
-		return "", errors.New("stored 2FA secret could not be decrypted")
-	}
-	return string(plaintext), nil
+func (h *Hub) releasePasswordCheck() {
+	<-h.passwordChecks
 }

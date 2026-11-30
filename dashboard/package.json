@@ -14,7 +14,9 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@rcooler/react-ui": "0.1.0",
+    "@rcooler/http": "0.4.0",
+    "@rcooler/react-signin": "0.4.0",
+    "@rcooler/react-ui": "0.4.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-is": "^19.3.1",

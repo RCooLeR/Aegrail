@@ -1,18 +1,31 @@
 # Hub Dashboard API
 
-Dashboard APIs are served by the Hub under `/api/v1`. Dashboard routes require a Hub user session, active 2FA, and an access level.
+Dashboard APIs are served by the Hub under `/api/v1`. Dashboard routes require a Hub user session that is dashboard-ready (see below) and an access level.
 
 ## Dashboard Protocol V1
 
 The browser dashboard speaks `aegrail.dashboard.v1`.
 
+Sign-in uses the API every RCooLeR app answers, so web-kit's `@rcooler/react-signin`
+(`SignInCard`, `SecurityPanel`) works unchanged. Passwords are argon2id, session tokens are stored
+only as SHA-256 digests, and authenticator codes are standard TOTP (all from kit `webauth`).
+
 Session flow:
 
-1. `POST /api/v1/auth/login` verifies email/password.
-2. If TOTP is already enabled, the login request must include a valid `totp_code`.
-3. Hub returns an HttpOnly `aegrail_session` cookie and a `csrf_token`.
-4. If the user has not enrolled 2FA yet, Hub returns `dashboard_ready: false` and `totp_setup_required: true`. Only the self-enrollment routes are usable.
-5. After TOTP verification, `GET /api/v1/auth/me` returns `dashboard_ready: true`.
+1. While no account exists, `GET /api/v1/session` answers `setup_required: true` and the first
+   visit posts `POST /api/v1/setup`; that first account becomes the owner and is signed in.
+2. `POST /api/v1/session` with `{login, password}` (login is the email). When the account has an
+   authenticator, Hub answers `401 authenticator_required` until the request also carries `code`.
+3. Hub sets the HttpOnly, SameSite=Strict `aegrail_session` cookie; `GET /api/v1/session` returns
+   the `csrf_token`.
+4. A session is dashboard-ready when the account has its authenticator on, does not require 2FA,
+   or signed in with its linked Google account. A password session of an owner without
+   authenticator can only use the `/api/v1/session/*` routes to turn it on. Turning it on ends
+   every session of the account; the person signs in again with password and code.
+5. With `AEGRAIL_HUB_OIDC_CONFIG_FILE` set, `POST /api/v1/federation/start` sends the browser to
+   Google, and `GET /api/v1/federation/callback` returns it to `<public URL>/dashboard/`. A Google
+   identity signs in only the account it was linked to (`{link: true}` while signed in), by its
+   exact issuer and subject; an email address links nothing.
 
 Every dashboard request sends:
 
@@ -23,14 +36,22 @@ X-Aegrail-Dashboard-Protocol: aegrail.dashboard.v1
 Every mutating dashboard request also sends:
 
 ```text
-X-Aegrail-CSRF: <csrf_token from auth/me or auth/login>
+X-Aegrail-CSRF: <csrf_token from GET /api/v1/session>
 ```
 
-Hub rejects mutating requests with a missing/invalid protocol header or CSRF token. The CSRF token is bound to the HttpOnly session cookie. `/healthz` and Agent ingest are not part of the dashboard protocol.
+Hub rejects mutating requests with a missing/invalid protocol header or CSRF token. The CSRF token is bound to the HttpOnly session cookie. Sign-in requests without a session (`POST /api/v1/session`, `POST /api/v1/setup`, a Google sign-in start) still need the protocol header. `/healthz`, Agent ingest and the federation callback (a top-level redirect from Google, protected by its state and attempt cookie) are not part of the dashboard protocol.
 
-Login and TOTP verification endpoints are rate-limited per process. TOTP codes
-are consumed after a successful verification and cannot be replayed inside the
-accepted verification window.
+Sign-in routes answer errors as `{"error": {"code": "...", "message": "..."}}`; the codes are
+`invalid_login`, `authenticator_required`, `invalid_code`, `too_many_attempts`, `unauthorized`,
+`csrf_failed`, `setup_done`, `invalid_input`, `authenticator_on`, `no_authenticator`,
+`authenticator_unavailable`, `setup_expired`, `only_sign_in`, `federation_disabled`,
+`federation_unavailable`. The rest of the dashboard API keeps `{"error": "<message>"}`.
+
+Sign-in is rate-limited per peer address (in Redis when configured, and always in process):
+ten attempts a minute per login, thirty per address, ten per minute for setup, Google starts and
+each account's authenticator changes. At most two password checks run at once (each holds
+64 MiB). Ten failed attempts lock an account for 15 minutes. A TOTP code is accepted only for a
+later time step than the last accepted one, so a code cannot be used twice.
 
 Access levels used by the router:
 
@@ -43,11 +64,19 @@ Access levels used by the router:
 | Method | Route | Access | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | public | Dependency-aware health check; returns `503` when required services are unhealthy. |
-| `GET` | `/api/v1/auth/me` | session-aware | Current auth/session state. |
-| `POST` | `/api/v1/auth/login` | public | Login with email/password and optional TOTP code. |
-| `POST` | `/api/v1/auth/logout` | session | Revoke the current session. |
-| `POST` | `/api/v1/auth/totp/start` | setup session | Start current-user TOTP enrollment before dashboard access. |
-| `POST` | `/api/v1/auth/totp/verify` | setup session | Verify current-user TOTP and unlock dashboard access. |
+| `GET` | `/api/v1/session` | public | `{authenticated, login_configured, sso, setup_required, dashboard_ready, csrf_token?, user?}`. |
+| `POST` | `/api/v1/session` | public | Sign in with `{login, password, code?}`. |
+| `DELETE` | `/api/v1/session` | session | Sign out. |
+| `POST` | `/api/v1/setup` | public while no user exists | First visit: `{email, display_name, password}` creates the owner and signs it in; afterwards `409 setup_done`. |
+| `GET` | `/api/v1/federation` | public | `{enabled, passive, social_providers}`; `404 federation_disabled` without Google sign-in. |
+| `POST` | `/api/v1/federation/start` | public; `{link: true}` needs a session | `{authorization_url}` to send the browser to. |
+| `GET` | `/api/v1/federation/callback` | Google's redirect | `303` to `/dashboard/`, plain or with `?signin=failed`, `?link=done`, `failed` or `conflict`. |
+| `GET` | `/api/v1/session/authenticator` | any session | `{enabled, available}`. |
+| `POST` | `/api/v1/session/authenticator/setup` | any session | New authenticator key, shown once: `{secret, uri, setup_token}` (10 minutes). |
+| `POST` | `/api/v1/session/authenticator` | any session | Turn it on with `{password, setup_token, code}`; ends every session of the account. |
+| `DELETE` | `/api/v1/session/authenticator` | any session | Turn it off with `{password, code}`. |
+| `GET` | `/api/v1/session/federation` | any session | `{enabled, linked, issuer?, linked_at?, by?}`. |
+| `DELETE` | `/api/v1/session/federation` | any session | Unlink Google: `{unlinked}`; `409 only_sign_in` for an account without a password. |
 
 ## Notifications
 
@@ -136,12 +165,10 @@ least `30d`; the default is `180d`.
 | Method | Route | Access | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/api/v1/access/users` | admin | List Hub users. |
-| `POST` | `/api/v1/access/users` | bootstrap/admin path | Create a Hub user. Duplicate normalized emails return `409` and do not update existing users. |
+| `POST` | `/api/v1/access/users` | admin | Create a Hub user with a password. Duplicate normalized emails return `409` and do not update existing users. The first user comes from `POST /api/v1/setup`. |
 | `PATCH` | `/api/v1/access/users/{id}` | admin | Update user display/access/status settings. |
 | `DELETE` | `/api/v1/access/users/{id}` | admin | Delete a Hub user. A user cannot delete their own account or the last active owner. |
-| `POST` | `/api/v1/access/users/{id}/totp/start` | admin | Start pending TOTP enrollment and return QR/secret once. |
-| `POST` | `/api/v1/access/users/{id}/totp/verify` | admin | Verify current code and activate TOTP. |
-| `DELETE` | `/api/v1/access/users/{id}/totp` | admin | Disable TOTP. |
+| `DELETE` | `/api/v1/access/users/{id}/totp` | admin | Turn a lost authenticator off and end every session of the account. Each person turns their own authenticator on. |
 | `GET` | `/api/v1/inventory/scopes` | viewer | List the full organization/project/environment/app/service/host/agent tree. |
 | `GET` | `/api/v1/inventory/apps` | viewer | List apps for a scope. |
 | `GET` | `/api/v1/inventory/services` | viewer | List services for a scope/app. |

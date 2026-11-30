@@ -1,3 +1,4 @@
+import { readFederationResult } from "@rcooler/react-signin";
 import { Activity, lazy, Suspense, useEffect, useState } from "react";
 import { AuthGate } from "./dashboard/components/AuthGate";
 import { LoadingBlock } from "./dashboard/components/common";
@@ -19,6 +20,12 @@ const TrafficPage = lazy(() => import("./dashboard/pages/TrafficPage").then(({ T
 
 export default function App() {
   const dashboard = useDashboardController();
+  // Where a Google sign-in or link landed: a link result belongs on the Sign-in security tab.
+  const [linkResult] = useState(() => {
+    const result = readFederationResult(window.location.search);
+    return result !== null && "link" in result ? result.link : null;
+  });
+  const [notice, setNotice] = useState<"authenticator_on" | undefined>(undefined);
   const [visitedViews, setVisitedViews] = useState<ReadonlySet<ViewKey>>(
     () => new Set([dashboard.view])
   );
@@ -35,14 +42,32 @@ export default function App() {
   }, [dashboard.view]);
 
   const hasVisited = (view: ViewKey) => dashboard.view === view || visitedViews.has(view);
+  const ready = Boolean(dashboard.auth?.authenticated && dashboard.auth.dashboard_ready);
 
-  if (dashboard.authLoading || !dashboard.auth?.authenticated || !dashboard.auth.dashboard_ready) {
+  useEffect(() => {
+    if (linkResult !== null && ready) {
+      dashboard.go("settings");
+    }
+    // Once, when the dashboard first opens after a link.
+  }, [ready]);
+
+  function sessionEnded(reason: "authenticator_on" | "signed_out") {
+    setNotice(reason === "authenticator_on" ? "authenticator_on" : undefined);
+    dashboard.refreshSession();
+  }
+
+  if (!ready) {
     return (
       <AuthGate
         auth={dashboard.auth}
         error={dashboard.authError}
         loading={dashboard.authLoading}
-        onAuthenticated={dashboard.handleAuthenticated}
+        {...(notice ? { notice } : {})}
+        onAuthenticated={async () => {
+          setNotice(undefined);
+          await dashboard.handleAuthenticated();
+        }}
+        onSessionEnded={sessionEnded}
         scope={dashboard.scope}
       />
     );
@@ -66,7 +91,7 @@ export default function App() {
       onRefresh={dashboard.refresh}
       onSignOut={dashboard.signOut}
       onView={dashboard.go}
-      user={dashboard.auth.user}
+      user={dashboard.auth?.user}
       visibleOpenIssueCount={dashboard.visibleOpenIssueCount}
       visibleOpenIssueCountExact={dashboard.visibleOpenIssueCountExact}
       view={dashboard.view}
@@ -149,7 +174,7 @@ export default function App() {
           <Activity mode={dashboard.view === "traffic" ? "visible" : "hidden"}>
             <TrafficPage
               key={`traffic:${dashboard.trafficTargetSignature}:${dashboard.trafficTimeframe}`}
-              canManagePolicy={["owner", "admin", "operator"].includes(dashboard.auth.user?.access_level ?? "")}
+              canManagePolicy={["owner", "admin", "operator"].includes(dashboard.auth?.user?.access_level ?? "")}
               data={dashboard.trafficScopes}
               error={dashboard.trafficError}
               ipDetail={dashboard.trafficIPDetail}
@@ -217,6 +242,8 @@ export default function App() {
           <Activity mode={dashboard.view === "settings" ? "visible" : "hidden"}>
             <SettingsPage
               actionState={dashboard.actionState}
+              linkResult={linkResult}
+              onSessionEnded={sessionEnded}
               allInstances={dashboard.estate.instances}
               allSites={dashboard.allSites}
               draftScope={dashboard.draftScope}
@@ -227,7 +254,7 @@ export default function App() {
               onScopeChange={dashboard.setDraftScope}
               onScopeSubmit={dashboard.applyScope}
               scope={dashboard.scope}
-              user={dashboard.auth.user}
+              user={dashboard.auth?.user}
             />
           </Activity>
         )}
