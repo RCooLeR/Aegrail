@@ -104,7 +104,6 @@ export function DashboardShell({
     <div className="shell-root" onClick={handleNavClick}>
       <AppShell
         name="Aegrail"
-        subtitle="Incident triage"
         mark={<AegrailMark />}
         navLabel="Sections"
         nav={nav}

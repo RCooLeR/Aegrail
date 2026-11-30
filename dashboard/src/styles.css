@@ -3,11 +3,21 @@
    themes follow. Shared parts (cards, chips, buttons, fields, tables, tabs, the shell) are not
    restyled here. */
 
-/* Shell: the brand mark fills the kit's 40 px tile; the footer's live state. */
-.mark svg.logo {
+/* Shell: the master Aegrail mark brings its own tile, so the kit's coloured tile is cleared and the
+   mark fills its box; the light-page file in the light theme, the on-dark file otherwise. The
+   footer's live state. */
+.brand .mark,
+.topbar .mark {
+  background: none;
+}
+.mark img.logo {
   width: 100%;
   height: 100%;
   display: block;
+}
+.app.light .mark .logo-dark,
+.app:not(.light) .mark .logo-light {
+  display: none;
 }
 .live {
   display: inline-flex;
