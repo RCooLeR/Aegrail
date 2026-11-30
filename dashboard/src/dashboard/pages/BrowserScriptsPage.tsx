@@ -2,6 +2,7 @@ import { Button, Select, Tabs } from "@rcooler/react-ui";
 import { useState } from "react";
 import { browserScriptLabel } from "../model/viewModels";
 import type { AllowlistRow, BrowserScriptRow } from "../types";
+import { formatCount } from "../utils/formatting";
 import { formatRelative } from "../utils/time";
 import { EmptyState, InlineAlert, MetricCard, Panel, ResponsiveTable, SeverityPill, StatusPill } from "../components/common";
 import { Spinner, UiIcon } from "../components/UiIcon";
@@ -347,7 +348,7 @@ export function BrowserScriptsPage({
 function browserScriptMeta(script: BrowserScriptRow["script"]) {
   if (isInlineScript(script)) {
     const parts = ["inline script"];
-    if (script.inline_bytes) parts.push(`${script.inline_bytes.toLocaleString()} bytes`);
+    if (script.inline_bytes) parts.push(`${formatCount(script.inline_bytes)} bytes`);
     if (script.sha256) parts.push(`sha256 ${script.sha256.slice(0, 12)}…`);
     return parts.join(" · ");
   }

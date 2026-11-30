@@ -13,6 +13,7 @@ import { Button, Card, Field, Input, cx, useTheme } from "@rcooler/react-ui";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { setUpHub, signInClient, signInErrorCode } from "../../api";
 import type { ApiScope, HubSession } from "../../types";
+import { dashboardLocale } from "../utils/formatting";
 import { themeStorageKey } from "../config/navigation";
 import { AegrailMarkFull } from "./AegrailMark";
 import { InlineAlert, TextInput } from "./common";
@@ -112,6 +113,7 @@ export function AuthGate({
           appName="Aegrail"
           intro={auth.user?.email}
           labels={aegrailSecurityLabels}
+          locale={dashboardLocale}
           onSessionEnded={onSessionEnded}
         />
       </Card>

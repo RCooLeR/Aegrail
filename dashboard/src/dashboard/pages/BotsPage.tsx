@@ -6,6 +6,7 @@ import { aggregateBots, type AggregatedTrafficUserAgent } from "../model/traffic
 import { TrafficUserAgentDetailPanel } from "../components/TrafficDetailPanel";
 import { TrafficTimeframeSelect } from "../components/TrafficTimeframeSelect";
 import { EmptyState, InlineAlert, LoadingBlock, MetricCard, Panel, ResponsiveTable, StatusPill } from "../components/common";
+import { formatCount } from "../utils/formatting";
 import { formatRelative } from "../utils/time";
 import { trafficTimeframeLabel } from "../utils/trafficTimeframes";
 
@@ -175,10 +176,6 @@ export function BotsPage({
       )}
     </>
   );
-}
-
-function formatCount(value: number) {
-  return new Intl.NumberFormat().format(value);
 }
 
 function percentage(value: number, total: number) {

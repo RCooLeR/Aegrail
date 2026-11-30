@@ -26,6 +26,7 @@ import type { InstanceModel } from "../../estate";
 import type { Agent, ApiScope, Host, HubUser, InventoryEnvironment, InventoryOrganization, InventoryProject, MonitoredApp, NodeProvisioning, PushNotificationConfig, Service } from "../../types";
 import { autoModelValue, modelPresets } from "../config/modelPresets";
 import type { ActionState, SiteRow } from "../types";
+import { dashboardLocale } from "../utils/formatting";
 import { formatDate, formatRelative } from "../utils/time";
 import { upsertUser } from "../utils/users";
 import { EmptyState, InlineAlert, InlineSuccess, LoadingBlock, MiniBlock, Panel, ResponsiveTable, StatusPill, TextInput } from "../components/common";
@@ -107,6 +108,7 @@ export function SettingsPage({
           appName="Aegrail"
           intro={user ? user.email + ": password and authenticator code, or the linked Google account." : undefined}
           labels={aegrailSecurityLabels}
+          locale={dashboardLocale}
           linkResult={linkResult}
           onSessionEnded={onSessionEnded}
         />

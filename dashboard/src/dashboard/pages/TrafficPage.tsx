@@ -9,8 +9,9 @@ import {
   type AggregatedTrafficIP,
   type AggregatedTrafficUserAgent
 } from "../model/traffic";
+import { dashboardLocale, formatBytes, formatCount } from "../utils/formatting";
 import { formatRelative } from "../utils/time";
-import { formatBytes, TrafficIPDetailPanel, TrafficUserAgentDetailPanel } from "../components/TrafficDetailPanel";
+import { TrafficIPDetailPanel, TrafficUserAgentDetailPanel } from "../components/TrafficDetailPanel";
 import { TrafficTimeframeSelect } from "../components/TrafficTimeframeSelect";
 import { EmptyState, InlineAlert, LoadingBlock, MetricCard, Panel, ResponsiveTable, StatusPill } from "../components/common";
 import { UiIcon } from "../components/UiIcon";
@@ -289,10 +290,6 @@ export function TrafficPage({
   );
 }
 
-function formatCount(value: number) {
-  return new Intl.NumberFormat().format(value);
-}
-
 function percentage(value: number, total: number) {
   return total > 0 ? `${(value / total * 100).toFixed(1)}%` : "0%";
 }
@@ -305,17 +302,17 @@ function formatChartTime(value: string, bucket: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   if (bucket === "day") {
-    return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(date);
+    return new Intl.DateTimeFormat(dashboardLocale, { month: "short", day: "numeric" }).format(date);
   }
   if (bucket === "hour" || bucket === "6 hours") {
-    return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit" }).format(date);
+    return new Intl.DateTimeFormat(dashboardLocale, { month: "short", day: "numeric", hour: "2-digit" }).format(date);
   }
-  return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date);
+  return new Intl.DateTimeFormat(dashboardLocale, { hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
 function formatChartLabel(value: string) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(dashboardLocale, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
 function statusTone(status: number) {

@@ -6,6 +6,7 @@ import type { InstanceModel } from "../../estate";
 import type { TrafficIPDetail, TrafficUserAgentDetail } from "../../types";
 import type { TrafficOrigin } from "../model/traffic";
 import type { TrafficIPDetailState, TrafficUserAgentDetailState } from "../types";
+import { formatBytes, formatCount } from "../utils/formatting";
 import { formatDate, formatRelative } from "../utils/time";
 import { EmptyState, InlineAlert, LoadingBlock, MiniBlock, Notice, ResponsiveTable, StatusPill } from "./common";
 import { Spinner } from "./UiIcon";
@@ -370,16 +371,4 @@ function humanize(value?: string) {
 function versionedLabel(family?: string, version?: string) {
   if (!family && !version) return "Unknown";
   return [family, version].filter(Boolean).join(" ");
-}
-
-function formatCount(value: number) {
-  return new Intl.NumberFormat().format(value);
-}
-
-export function formatBytes(value: number) {
-  if (!Number.isFinite(value) || value <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-  const scaled = value / 1024 ** index;
-  return `${scaled.toLocaleString(undefined, { maximumFractionDigits: index === 0 ? 0 : 1 })} ${units[index]}`;
 }
