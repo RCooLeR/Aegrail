@@ -68,7 +68,13 @@ type ServerSiteConfig struct {
 	Databases    []ServerDatabaseConfig   `yaml:"databases"`
 	BrowserCrawl ServerBrowserCrawlConfig `yaml:"browser_crawl"`
 	Surface      ServerSurfaceConfig      `yaml:"surface"`
+	GateEvents   ServerGateEventsConfig   `yaml:"gate_events"`
 	WordPress    ServerWordPressConfig    `yaml:"wordpress"`
+}
+
+type ServerGateEventsConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Path    string `yaml:"path"`
 }
 
 type ServerSurfaceConfig struct {
@@ -278,6 +284,7 @@ func NormalizeServerConfig(config ServerConfig) ServerConfig {
 		site.Surface.URL = strings.TrimSpace(site.Surface.URL)
 		site.Surface.Timeout = strings.TrimSpace(site.Surface.Timeout)
 		site.Surface.Schedule = strings.TrimSpace(site.Surface.Schedule)
+		site.GateEvents.Path = expandConfigPath(site.GateEvents.Path)
 		if site.Surface.Enabled && site.Surface.Domain == "" && site.Surface.URL == "" && site.Domain != "" {
 			site.Surface.Domain = site.Domain
 		}
@@ -460,6 +467,13 @@ func ValidateServerConfig(config ServerConfig) error {
 		if site.Surface.Schedule != "" {
 			if _, err := time.ParseDuration(site.Surface.Schedule); err != nil {
 				issues = append(issues, prefix+".surface.schedule must be a valid duration")
+			}
+		}
+		if site.GateEvents.Enabled {
+			if site.GateEvents.Path == "" {
+				issues = append(issues, prefix+".gate_events.path is required when gate_events.enabled is true")
+			} else if !isAbsoluteConfigPath(site.GateEvents.Path) {
+				issues = append(issues, prefix+".gate_events.path must be an absolute path")
 			}
 		}
 	}
@@ -649,6 +663,25 @@ func (r *Runtime) RunServerConfigScan(ctx context.Context, config ServerConfig, 
 				siteResult.LogBaselined = logResult.Baselined
 				siteResult.LogsQueued = logResult.Queued
 				siteResult.Queued += logResult.Queued
+			}
+		}
+		if site.GateEvents.Enabled && site.GateEvents.Path != "" {
+			gateResult, gateErr := r.ScanGateEvents(ctx, GateEventsWatchOptions{
+				Path:      site.GateEvents.Path,
+				SiteSlug:  site.Slug,
+				StatePath: siteStatePath(config, site, "gate-events.json"),
+				NoEvents:  bootstrap,
+				App:       site.App,
+				Service:   site.Service,
+				Region:    config.Identity.Region,
+				Labels:    labels,
+			})
+			if gateErr != nil {
+				msg := fmt.Sprintf("site %s gate events: %v", site.Slug, gateErr)
+				siteErrs = append(siteErrs, msg)
+				result.Errors = append(result.Errors, msg)
+			} else {
+				siteResult.Queued += gateResult.Queued
 			}
 		}
 		if len(siteErrs) > 0 {

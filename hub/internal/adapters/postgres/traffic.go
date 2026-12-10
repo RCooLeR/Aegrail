@@ -610,6 +610,32 @@ func (r *TrafficRepository) GetTrafficIPPolicy(ctx context.Context, organization
 	return item, err == nil, err
 }
 
+func (r *TrafficRepository) ListTrafficIPPolicies(ctx context.Context, organizationID domain.ID, limit int) ([]domain.TrafficIPPolicy, error) {
+	if limit <= 0 || limit > 2048 {
+		limit = 2048
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT host(ip), policy, reason, updated_by, created_at, updated_at
+		FROM hub_ip_manual_policies
+		WHERE organization_id = $1 AND policy IN ('blocked', 'trusted')
+		ORDER BY updated_at DESC
+		LIMIT $2
+	`, organizationID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]domain.TrafficIPPolicy, 0)
+	for rows.Next() {
+		var item domain.TrafficIPPolicy
+		if err := rows.Scan(&item.IP, &item.Policy, &item.Reason, &item.UpdatedBy, &item.CreatedAt, &item.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (r *TrafficRepository) SaveTrafficIPPolicy(ctx context.Context, organizationID domain.ID, policy domain.TrafficIPPolicy) (domain.TrafficIPPolicy, error) {
 	const query = `
 		INSERT INTO hub_ip_manual_policies (

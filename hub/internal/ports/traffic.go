@@ -20,6 +20,12 @@ type TrafficRepository interface {
 	SaveTrafficIPPolicy(ctx context.Context, organizationID domain.ID, policy domain.TrafficIPPolicy) (domain.TrafficIPPolicy, error)
 }
 
+// TrafficIPPolicyLister optionally lists manual IP policies for an organization
+// to build signed external firewall feeds (such as AegrailGate).
+type TrafficIPPolicyLister interface {
+	ListTrafficIPPolicies(ctx context.Context, organizationID domain.ID, limit int) ([]domain.TrafficIPPolicy, error)
+}
+
 // TrafficBackfillRepository is optional. PostgreSQL implements it so a Hub
 // upgraded from a pre-traffic schema can project recent access events through
 // the same typed Go projection and user-agent classifier used by live ingest.

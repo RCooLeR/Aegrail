@@ -48,6 +48,7 @@ type HubOptions struct {
 	DashboardDir        string
 	DashboardCSRFSecret string
 	PushVAPIDPublicKey  string
+	GateFeedHMACSecret  string
 	TrustedProxyCIDRs   []*net.IPNet
 	Now                 func() time.Time
 	HealthCheck         func(context.Context) map[string]string
@@ -177,6 +178,7 @@ func NewHubRouter(meta domain.AppMeta, hub *hubapp.Hub, options HubOptions) http
 	router.Delete("/api/v1/notifications/routes/{id}", withHubAuth(hub, options, "admin", deleteNotificationRouteHandler(hub)))
 	router.Get("/api/v1/notifications/outbox/dead-letter", withHubAuth(hub, options, "admin", listDeadLetterNotificationsHandler(hub)))
 	router.Post("/api/v1/notifications/outbox/{id}/retry", withHubAuth(hub, options, "admin", retryDeadLetterNotificationHandler(hub, options)))
+	router.Get("/api/v1/integrations/gate/ip-policies", withHubAuthOrToken(hub, options, "viewer", hubapp.APITokenScopeGateFeed, gateIPPolicyFeedHandler(hub, options)))
 	router.Get("/api/v1/inventory/scopes", withHubAuth(hub, options, "viewer", listInventoryScopesHandler(hub)))
 	router.Get("/api/v1/inventory/apps", withHubAuth(hub, options, "viewer", listInventoryAppsHandler(hub)))
 	router.Get("/api/v1/inventory/services", withHubAuth(hub, options, "viewer", listInventoryServicesHandler(hub)))

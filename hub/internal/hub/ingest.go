@@ -153,6 +153,11 @@ func (h *Hub) IngestEvents(ctx context.Context, input IngestEventsInput) (Ingest
 				h.backgroundError(err)
 			}
 		}
+		if err := h.EvaluateWAFCorrelationEvents(context.Background(), scope.Organization.ID, scope.Project.ID, scope.Environment.ID, scope.App.ID, scope.Organization.Slug, scope.Project.Slug, scope.Environment.Slug, scope.App.Slug, savedEvents); err != nil {
+			if h.backgroundError != nil {
+				h.backgroundError(err)
+			}
+		}
 		h.publishStreamEvent(StreamEvent{
 			Type:        "ingest.accepted",
 			Org:         scope.Organization.Slug,
