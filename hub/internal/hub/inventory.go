@@ -43,6 +43,8 @@ type Hub struct {
 	notificationErrorLast      map[string]time.Time
 	correlationRunMu           sync.Mutex
 	correlationRuns            map[string]*autoCorrelationRunState
+	browserDriftRunMu          sync.Mutex
+	browserDriftRuns           map[string]*autoBrowserDriftRunState
 	workersWG                  sync.WaitGroup
 	modelQueueFallbackWarnOnce sync.Once
 }
@@ -93,6 +95,7 @@ func New(deps Dependencies) *Hub {
 		passwordChecks:        make(chan struct{}, maxPasswordChecks),
 		notificationErrorLast: map[string]time.Time{},
 		correlationRuns:       map[string]*autoCorrelationRunState{},
+		browserDriftRuns:      map[string]*autoBrowserDriftRunState{},
 	}
 }
 

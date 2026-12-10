@@ -785,3 +785,217 @@ func (q *memoryJobQueue) Dequeue(ctx context.Context, queue string, timeout time
 	q.enqueued[queue] = items[1:]
 	return item, nil
 }
+
+func TestIngestEventsAutoDetectsBrowserScriptDrift(t *testing.T) {
+	inventory := newMemoryInventoryRepository()
+	ingest := &memoryIngestRepository{}
+	findings := newMemoryHubFindingRepository()
+	hub := New(Dependencies{Inventory: inventory, Ingest: ingest, Findings: findings})
+	ctx := context.Background()
+
+	bootstrapDatabaseDiffInventory(t, ctx, hub, "wordpress")
+	baseTime := time.Date(2026, 5, 14, 10, 0, 0, 0, time.UTC)
+
+	// First crawl establishes baseline without raising drift findings.
+	if _, err := hub.IngestEvents(ctx, IngestEventsInput{
+		OrganizationSlug: "acme",
+		ProjectSlug:      "customer-site",
+		EnvironmentSlug:  "production",
+		AppSlug:          "main-web",
+		HostSlug:         "web-01",
+		AgentID:          "agt_web_01",
+		ExternalBatchID:  "batch-browser-base",
+		Source:           "agent",
+		Events: []IngestEventInput{
+			{
+				EventTime: baseTime,
+				Type:      "browser.script.observed",
+				Target:    "https://example.test",
+				Severity:  string(domain.SeverityInfo),
+				Payload: map[string]any{
+					"page_url":    "https://example.test",
+					"final_url":   "https://example.test",
+					"source_type": "dom",
+					"domain":      "static.example.test",
+					"url":         "https://static.example.test/app.js",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("baseline IngestEvents: %v", err)
+	}
+	stored, err := hub.ListHubFindings(ctx, ListHubFindingsInput{
+		OrganizationSlug: "acme",
+		ProjectSlug:      "customer-site",
+		EnvironmentSlug:  "production",
+		AppSlug:          "main-web",
+	})
+	if err != nil {
+		t.Fatalf("ListHubFindings after baseline: %v", err)
+	}
+	if len(stored) != 0 {
+		t.Fatalf("findings after initial baseline = %d, want 0", len(stored))
+	}
+
+	// Subsequent crawl introducing a new script domain raises a drift finding automatically.
+	if _, err := hub.IngestEvents(ctx, IngestEventsInput{
+		OrganizationSlug: "acme",
+		ProjectSlug:      "customer-site",
+		EnvironmentSlug:  "production",
+		AppSlug:          "main-web",
+		HostSlug:         "web-01",
+		AgentID:          "agt_web_01",
+		ExternalBatchID:  "batch-browser-drift",
+		Source:           "agent",
+		Events: []IngestEventInput{
+			{
+				EventTime: baseTime.Add(30 * time.Minute),
+				Type:      "browser.script.observed",
+				Target:    "https://example.test",
+				Severity:  string(domain.SeverityInfo),
+				Payload: map[string]any{
+					"page_url":    "https://example.test",
+					"final_url":   "https://example.test",
+					"source_type": "network",
+					"domain":      "cdn.rogue.example",
+					"url":         "https://cdn.rogue.example/inject.js",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("drift IngestEvents: %v", err)
+	}
+	stored, err = hub.ListHubFindings(ctx, ListHubFindingsInput{
+		OrganizationSlug: "acme",
+		ProjectSlug:      "customer-site",
+		EnvironmentSlug:  "production",
+		AppSlug:          "main-web",
+	})
+	if err != nil {
+		t.Fatalf("ListHubFindings after drift: %v", err)
+	}
+	if len(stored) != 1 || stored[0].RuleID != "browser-script-domain-new" {
+		t.Fatalf("stored findings = %#v, want browser-script-domain-new", stored)
+	}
+}
+
+type failFirstListIngestRepository struct {
+	*blockingCorrelationIngestRepository
+	failFirstErr error
+}
+
+func (r *failFirstListIngestRepository) ListTimelineEvents(
+	ctx context.Context,
+	environmentID domain.ID,
+	appID domain.ID,
+	since time.Time,
+	limit int,
+) ([]domain.TimelineEvent, error) {
+	events, err := r.blockingCorrelationIngestRepository.ListTimelineEvents(ctx, environmentID, appID, since, limit)
+	if r.timelineListCallCount() == 1 && r.failFirstErr != nil {
+		return nil, r.failFirstErr
+	}
+	return events, err
+}
+
+func TestRunAutoCorrelationSingleFlightRetriesFailedTriggersOnCoalescedRerun(t *testing.T) {
+	inventory := newMemoryInventoryRepository()
+	base := newBlockingCorrelationIngestRepository()
+	ingest := &failFirstListIngestRepository{
+		blockingCorrelationIngestRepository: base,
+		failFirstErr:                        fmt.Errorf("transient timeline query error"),
+	}
+	findings := newMemoryHubFindingRepository()
+	var reportedErrs []error
+	var reportedMu sync.Mutex
+	hub := New(Dependencies{
+		Inventory: inventory,
+		Ingest:    ingest,
+		Findings:  findings,
+		BackgroundError: func(err error) {
+			reportedMu.Lock()
+			reportedErrs = append(reportedErrs, err)
+			reportedMu.Unlock()
+		},
+	})
+	ctx := context.Background()
+	bootstrapDatabaseDiffInventory(t, ctx, hub, "wordpress")
+
+	now := time.Date(2026, 5, 14, 12, 0, 0, 0, time.UTC)
+	firstBatchDone := make(chan error, 1)
+	go func() {
+		_, err := hub.IngestEvents(ctx, IngestEventsInput{
+			OrganizationSlug: "acme",
+			ProjectSlug:      "customer-site",
+			EnvironmentSlug:  "production",
+			AppSlug:          "main-web",
+			HostSlug:         "web-01",
+			AgentID:          "agt_web_01",
+			ExternalBatchID:  "batch-first-admin",
+			Source:           "agent",
+			Events: []IngestEventInput{
+				{
+					EventTime: now,
+					Type:      "db.entity.added",
+					Target:    "wordpress:wordpress_user:wordpress_user:first",
+					Severity:  string(domain.SeverityHigh),
+					Payload: map[string]any{
+						"database": "wordpress", "profile": "wordpress",
+						"entity_type": "wordpress_user", "entity_key": "wordpress_user:first",
+						"current": map[string]any{
+							"type": "wordpress_user", "key": "wordpress_user:first", "privileged": true,
+							"signature": "sig-first", "attributes": map[string]any{"administrator": true, "account_display": "a@example.test"},
+						},
+					},
+				},
+			},
+		})
+		firstBatchDone <- err
+	}()
+
+	<-base.firstListStarted
+	// Second batch arrives while first correlation is in flight and coalesces.
+	if _, err := hub.IngestEvents(ctx, IngestEventsInput{
+		OrganizationSlug: "acme",
+		ProjectSlug:      "customer-site",
+		EnvironmentSlug:  "production",
+		AppSlug:          "main-web",
+		HostSlug:         "web-01",
+		AgentID:          "agt_web_01",
+		ExternalBatchID:  "batch-second-php",
+		Source:           "agent",
+		Events: []IngestEventInput{
+			{
+				EventTime: now.Add(time.Second),
+				Type:      "log.php_error",
+				Target:    "/var/log/php.log",
+				Severity:  string(domain.SeverityLow),
+				Message:   "PHP Notice",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("second IngestEvents: %v", err)
+	}
+	close(base.releaseFirstList)
+	if err := <-firstBatchDone; err != nil {
+		t.Fatalf("first IngestEvents: %v", err)
+	}
+
+	stored, err := hub.ListHubFindings(ctx, ListHubFindingsInput{
+		OrganizationSlug: "acme",
+		ProjectSlug:      "customer-site",
+		EnvironmentSlug:  "production",
+		AppSlug:          "main-web",
+	})
+	if err != nil {
+		t.Fatalf("ListHubFindings: %v", err)
+	}
+	if len(stored) != 1 || stored[0].RuleID != "wordpress-admin-user-added" {
+		t.Fatalf("findings = %#v, want first batch finding preserved and retried on coalesced rerun", stored)
+	}
+	reportedMu.Lock()
+	defer reportedMu.Unlock()
+	if len(reportedErrs) != 1 {
+		t.Fatalf("reported background errors = %v, want 1", reportedErrs)
+	}
+}

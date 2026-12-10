@@ -51,6 +51,10 @@ type autoCorrelationRunState struct {
 	pending *CorrelateEventsInput
 }
 
+type autoBrowserDriftRunState struct {
+	pending *AnalyzeBrowserScriptDriftInput
+}
+
 const (
 	autoCorrelationLookback      = 30 * time.Minute
 	autoCorrelationWindow        = 30 * time.Minute
@@ -132,6 +136,11 @@ func (h *Hub) IngestEvents(ctx context.Context, input IngestEventsInput) (Ingest
 			}
 			if h.jobs != nil {
 				h.enqueueAutoCorrelation(ctx, scope.Organization.Slug, scope.Project.Slug, scope.Environment.Slug, scope.App.Slug, savedEvents)
+			}
+		}
+		if err := h.autoAnalyzeBrowserDriftIngestEvents(context.Background(), scope.Organization.Slug, scope.Project.Slug, scope.Environment.Slug, scope.App.Slug, savedEvents); err != nil {
+			if h.backgroundError != nil {
+				h.backgroundError(err)
 			}
 		}
 	}
@@ -276,6 +285,134 @@ func shouldAutoCorrelateIngestEvents(events []domain.IngestEvent) bool {
 	return false
 }
 
+func (h *Hub) autoAnalyzeBrowserDriftIngestEvents(ctx context.Context, organizationSlug string, projectSlug string, environmentSlug string, appSlug string, events []domain.IngestEvent) error {
+	if h.findings == nil || strings.TrimSpace(appSlug) == "" || len(events) == 0 {
+		return nil
+	}
+	observeSince, ok := earliestBrowserDriftEventTime(events)
+	if !ok {
+		return nil
+	}
+	return h.runAutoBrowserDriftSingleFlight(ctx, AnalyzeBrowserScriptDriftInput{
+		OrganizationSlug: organizationSlug,
+		ProjectSlug:      projectSlug,
+		EnvironmentSlug:  environmentSlug,
+		AppSlug:          appSlug,
+		ObserveSince:     observeSince,
+		SaveFindings:     true,
+	}, autoCorrelationInlineTimeout)
+}
+
+func earliestBrowserDriftEventTime(events []domain.IngestEvent) (time.Time, bool) {
+	var earliest time.Time
+	found := false
+	for _, event := range events {
+		eventType := strings.ToLower(strings.TrimSpace(event.EventType))
+		if eventType != "browser.script.observed" && eventType != "browser.tag_manager.detected" {
+			continue
+		}
+		found = true
+		if event.EventTime.IsZero() {
+			continue
+		}
+		if earliest.IsZero() || event.EventTime.Before(earliest) {
+			earliest = event.EventTime.UTC()
+		}
+	}
+	if !found {
+		return time.Time{}, false
+	}
+	if earliest.IsZero() {
+		earliest = time.Now().UTC()
+	}
+	return earliest, true
+}
+
+func (h *Hub) runAutoBrowserDriftSingleFlight(ctx context.Context, input AnalyzeBrowserScriptDriftInput, timeout time.Duration) error {
+	scopeKey := autoCorrelationScopeKey(input.OrganizationSlug, input.ProjectSlug, input.EnvironmentSlug, input.AppSlug)
+	if !h.beginAutoBrowserDriftRun(scopeKey, input) {
+		return nil
+	}
+	current := input
+	for {
+		runCtx := ctx
+		cancel := func() {}
+		if timeout > 0 {
+			if _, hasDeadline := runCtx.Deadline(); !hasDeadline {
+				runCtx, cancel = context.WithTimeout(runCtx, timeout)
+			}
+		}
+		_, runErr := h.AnalyzeBrowserScriptDrift(runCtx, current)
+		cancel()
+
+		next, rerun := h.completeAutoBrowserDriftRun(scopeKey)
+		if !rerun {
+			return runErr
+		}
+		if runErr != nil {
+			if h.backgroundError != nil {
+				h.backgroundError(runErr)
+			}
+			next = mergeAutoBrowserDriftInputs(current, next)
+		}
+		current = next
+	}
+}
+
+func (h *Hub) beginAutoBrowserDriftRun(scopeKey string, input AnalyzeBrowserScriptDriftInput) bool {
+	if h == nil {
+		return false
+	}
+	h.browserDriftRunMu.Lock()
+	defer h.browserDriftRunMu.Unlock()
+	if h.browserDriftRuns == nil {
+		h.browserDriftRuns = map[string]*autoBrowserDriftRunState{}
+	}
+	if state, running := h.browserDriftRuns[scopeKey]; running {
+		pending := input
+		if state.pending != nil {
+			pending = mergeAutoBrowserDriftInputs(*state.pending, input)
+		}
+		state.pending = &pending
+		return false
+	}
+	h.browserDriftRuns[scopeKey] = &autoBrowserDriftRunState{}
+	return true
+}
+
+func (h *Hub) completeAutoBrowserDriftRun(scopeKey string) (AnalyzeBrowserScriptDriftInput, bool) {
+	if h == nil {
+		return AnalyzeBrowserScriptDriftInput{}, false
+	}
+	h.browserDriftRunMu.Lock()
+	defer h.browserDriftRunMu.Unlock()
+	state := h.browserDriftRuns[scopeKey]
+	if state == nil {
+		return AnalyzeBrowserScriptDriftInput{}, false
+	}
+	if state.pending == nil {
+		delete(h.browserDriftRuns, scopeKey)
+		return AnalyzeBrowserScriptDriftInput{}, false
+	}
+	next := *state.pending
+	state.pending = nil
+	return next, true
+}
+
+func mergeAutoBrowserDriftInputs(current AnalyzeBrowserScriptDriftInput, incoming AnalyzeBrowserScriptDriftInput) AnalyzeBrowserScriptDriftInput {
+	if current.ObserveSince.IsZero() || (!incoming.ObserveSince.IsZero() && incoming.ObserveSince.Before(current.ObserveSince)) {
+		current.ObserveSince = incoming.ObserveSince
+	}
+	if current.BaselineSince.IsZero() || (!incoming.BaselineSince.IsZero() && incoming.BaselineSince.Before(current.BaselineSince)) {
+		current.BaselineSince = incoming.BaselineSince
+	}
+	if incoming.Limit > current.Limit {
+		current.Limit = incoming.Limit
+	}
+	current.SaveFindings = current.SaveFindings || incoming.SaveFindings
+	return current
+}
+
 func (h *Hub) runAutoCorrelationSingleFlight(ctx context.Context, input CorrelateEventsInput, timeout time.Duration) error {
 	scopeKey := autoCorrelationScopeKey(input.OrganizationSlug, input.ProjectSlug, input.EnvironmentSlug, input.AppSlug)
 	if !h.beginAutoCorrelationRun(scopeKey, input) {
@@ -297,6 +434,14 @@ func (h *Hub) runAutoCorrelationSingleFlight(ctx context.Context, input Correlat
 		next, rerun := h.completeAutoCorrelationRun(scopeKey)
 		if !rerun {
 			return runErr
+		}
+		if runErr != nil {
+			if h.backgroundError != nil {
+				h.backgroundError(runErr)
+			}
+			// Carry failed trigger events forward into the coalesced rerun so
+			// a transient failure in run 1 never drops its triggering events.
+			next = mergeAutoCorrelationInputs(current, next)
 		}
 		current = next
 	}
