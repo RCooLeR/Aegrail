@@ -129,6 +129,8 @@ func NewHubRouter(meta domain.AppMeta, hub *hubapp.Hub, options HubOptions) http
 	router.Delete("/api/v1/notifications/push/subscriptions", withHubAuth(hub, options, "viewer", deletePushSubscriptionHandler(hub)))
 	router.Post("/api/v1/notifications/push/subscriptions/delete", withHubAuth(hub, options, "viewer", deletePushSubscriptionHandler(hub)))
 	router.Get("/api/v1/system/status", withHubAuth(hub, options, "owner", getSystemStatusHandler(hub)))
+	router.Get("/api/v1/estate/summary", withHubAuth(hub, options, "viewer", getEstateSummaryHandler(hub, options)))
+	router.Get("/api/v1/stream", withHubAuth(hub, options, "viewer", hubEventStreamHandler(hub)))
 	router.Get("/api/v1/rules", withHubAuth(hub, options, "viewer", listRulesHandler(hub)))
 	router.Get("/api/v1/findings", withHubAuth(hub, options, "viewer", listFindingsHandler(hub)))
 	router.Post("/api/v1/findings/baseline", withHubAuth(hub, options, "operator", acceptFindingsBaselineHandler(hub)))

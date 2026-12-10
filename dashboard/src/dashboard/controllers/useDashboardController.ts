@@ -18,6 +18,7 @@ import {
   loadTrafficIPDetail,
   loadTrafficUserAgentDetail,
   signOutHubUser,
+  subscribeEstateStream,
   saveScope,
   updateTrafficIPPolicy as saveTrafficIPPolicy,
   updateBrowserAllowlistEntryStatus,
@@ -149,11 +150,14 @@ export function useDashboardController() {
     }
   }
 
-  async function refresh(activeScope = scope, refreshIssueQueue = true) {
+  async function refresh(activeScope = scope, refreshIssueQueue = true, activeView: ViewKey = view) {
     const token = ++refreshToken.current;
     setLoading(true);
     try {
-      const data = await loadEstateDashboard(activeScope);
+      const data = await loadEstateDashboard(activeScope, {
+        includeTimeline: activeView === "signals" || activeView === "issue",
+        includeBrowser: activeView === "browser"
+      });
       if (token === refreshToken.current) {
         setEstate((current) => buildEstateModel(mergeRefreshedSnapshots(current, data.instances)));
         setInventory(data.scopes.data);
@@ -172,7 +176,7 @@ export function useDashboardController() {
 
   const refreshVisibleDashboard = useEffectEvent(() => {
     if (document.visibilityState === "visible") {
-      void refresh(scope, issueQueuePageSize !== "all");
+      void refresh(scope, issueQueuePageSize !== "all", view);
     }
   });
 
@@ -184,14 +188,42 @@ export function useDashboardController() {
     if (authLoading || !auth?.dashboard_ready) {
       return;
     }
-    void refresh(scope);
+    void refresh(scope, true, view);
+    let sseTimer: number | null = null;
+    const unsubscribeStream = subscribeEstateStream(scope, (event) => {
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+      if (event.type === "finding.updated" || event.type === "deployment.created") {
+        if (sseTimer !== null) {
+          window.clearTimeout(sseTimer);
+        }
+        sseTimer = window.setTimeout(() => {
+          sseTimer = null;
+          refreshVisibleDashboard();
+        }, 750);
+      }
+    });
     const interval = window.setInterval(refreshVisibleDashboard, autoRefreshIntervalMs);
     document.addEventListener("visibilitychange", refreshVisibleDashboard);
     return () => {
+      if (sseTimer !== null) {
+        window.clearTimeout(sseTimer);
+      }
+      unsubscribeStream();
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", refreshVisibleDashboard);
     };
   }, [auth?.dashboard_ready, authLoading, scope]);
+
+  useEffect(() => {
+    if (authLoading || !auth?.dashboard_ready) {
+      return;
+    }
+    if (view === "signals" || view === "browser" || view === "issue") {
+      void refresh(scope, false, view);
+    }
+  }, [view]);
 
   useEffect(() => {
     const handlePopState = () => {

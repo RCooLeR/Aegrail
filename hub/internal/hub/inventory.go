@@ -45,6 +45,7 @@ type Hub struct {
 	correlationRuns            map[string]*autoCorrelationRunState
 	browserDriftRunMu          sync.Mutex
 	browserDriftRuns           map[string]*autoBrowserDriftRunState
+	stream                     *streamBroker
 	workersWG                  sync.WaitGroup
 	modelQueueFallbackWarnOnce sync.Once
 }
@@ -96,6 +97,7 @@ func New(deps Dependencies) *Hub {
 		notificationErrorLast: map[string]time.Time{},
 		correlationRuns:       map[string]*autoCorrelationRunState{},
 		browserDriftRuns:      map[string]*autoBrowserDriftRunState{},
+		stream:                newStreamBroker(),
 	}
 }
 
@@ -723,6 +725,13 @@ func (h *Hub) SaveDeploymentMarker(ctx context.Context, input SaveDeploymentMark
 	if err != nil {
 		return domain.DeploymentMarker{}, err
 	}
+	h.publishStreamEvent(StreamEvent{
+		Type:        "deployment.created",
+		Org:         input.OrganizationSlug,
+		Project:     input.ProjectSlug,
+		Environment: input.EnvironmentSlug,
+		App:         input.AppSlug,
+	})
 	return deployment, nil
 }
 

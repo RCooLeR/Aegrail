@@ -143,6 +143,13 @@ func (h *Hub) IngestEvents(ctx context.Context, input IngestEventsInput) (Ingest
 				h.backgroundError(err)
 			}
 		}
+		h.publishStreamEvent(StreamEvent{
+			Type:        "ingest.accepted",
+			Org:         scope.Organization.Slug,
+			Project:     scope.Project.Slug,
+			Environment: scope.Environment.Slug,
+			App:         scope.App.Slug,
+		})
 	}
 	return IngestEventsResult{
 		Batch:  savedBatch,

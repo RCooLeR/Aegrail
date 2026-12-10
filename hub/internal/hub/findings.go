@@ -308,6 +308,13 @@ func (h *Hub) UpdateHubFindingStatus(ctx context.Context, input UpdateHubFinding
 	if err := h.notifyHubFindingStatus(ctx, updated, findingStatusValue(previous.Status), map[string]any{"source": "finding_status"}); err != nil {
 		return domain.HubFinding{}, err
 	}
+	h.publishStreamEvent(StreamEvent{
+		Type:        "finding.updated",
+		Org:         input.OrganizationSlug,
+		Project:     input.ProjectSlug,
+		Environment: input.EnvironmentSlug,
+		FindingID:   string(updated.ID),
+	})
 	return updated, nil
 }
 

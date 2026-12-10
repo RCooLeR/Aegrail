@@ -72,6 +72,9 @@ func (h *Hub) saveHubFindingsObserved(ctx context.Context, findings []domain.Hub
 	if err != nil {
 		return nil, err
 	}
+	if len(saved) > 0 {
+		h.publishStreamEvent(StreamEvent{Type: "finding.updated"})
+	}
 	if durableOutbox {
 		createdFindingIDs := make([]domain.ID, 0, len(saved))
 		for index := range saved {

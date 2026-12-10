@@ -440,7 +440,45 @@ export async function loadDashboard(scope: ApiScope): Promise<DashboardData> {
   return { health, findings, timeline, coverage, scopes, topology, browserScripts, allowlist, rules };
 }
 
-export async function loadEstateDashboard(scope: ApiScope): Promise<EstateDashboardData> {
+export type EstateDashboardLoadOptions = {
+  includeBrowser?: boolean;
+  includeTimeline?: boolean;
+};
+
+export type EstateStreamEvent = {
+  type: string;
+  time?: string;
+  org?: string;
+  project?: string;
+  environment?: string;
+  app?: string;
+  finding_id?: string;
+};
+
+export function subscribeEstateStream(scope: ApiScope, onEvent: (event: EstateStreamEvent) => void): () => void {
+  if (typeof EventSource === "undefined") {
+    return () => {};
+  }
+  const source = new EventSource(joinUrl(scope, "/api/v1/stream"), { withCredentials: true });
+  const handle = (raw: MessageEvent) => {
+    try {
+      onEvent(JSON.parse(String(raw.data)) as EstateStreamEvent);
+    } catch {
+      // Ignore malformed SSE payloads.
+    }
+  };
+  for (const kind of ["finding.updated", "ingest.accepted", "deployment.created"]) {
+    source.addEventListener(kind, handle);
+  }
+  return () => {
+    source.close();
+  };
+}
+
+export async function loadEstateDashboard(
+  scope: ApiScope,
+  options: EstateDashboardLoadOptions = {}
+): Promise<EstateDashboardData> {
   const [health, scopes, rules] = await Promise.all([
     state(apiGet<HubHealth>(scope, "/healthz"), defaults.health),
     state(
@@ -461,7 +499,7 @@ export async function loadEstateDashboard(scope: ApiScope): Promise<EstateDashbo
   const instances = await Promise.all(
     choices.map(async (choice) => ({
       ...choice,
-      data: await loadEstateInstanceDashboard(choice.scope, shared, topologyCache)
+      data: await loadEstateInstanceDashboard(choice.scope, shared, topologyCache, options)
     }))
   );
 
@@ -485,10 +523,13 @@ export async function loadTimelineEventsByID(scope: ApiScope, eventIDs: string[]
 async function loadEstateInstanceDashboard(
   scope: ApiScope,
   shared: Pick<DashboardData, "health" | "rules" | "scopes">,
-  topologyCache: Map<string, Promise<RequestState<Topology>>>
+  topologyCache: Map<string, Promise<RequestState<Topology>>>,
+  options: EstateDashboardLoadOptions = {}
 ): Promise<DashboardData> {
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
   const scoped = query(scope);
+  const includeTimeline = options.includeTimeline ?? true;
+  const includeBrowser = options.includeBrowser ?? true;
 
   const [
     findings,
@@ -499,13 +540,15 @@ async function loadEstateInstanceDashboard(
     allowlist
   ] = await Promise.all([
     initialFindingsState(scope),
-    state(
-      apiGet<ApiEnvelope<{ events: TimelineEvent[] }>>(
-        scope,
-        `/api/v1/timeline?${scoped}&since=${encodeURIComponent(since)}&limit=250`
-      ).then((body) => sortTimelineNewestFirst(body.events ?? [])),
-      defaults.timeline
-    ),
+    includeTimeline
+      ? state(
+          apiGet<ApiEnvelope<{ events: TimelineEvent[] }>>(
+            scope,
+            `/api/v1/timeline?${scoped}&since=${encodeURIComponent(since)}&limit=250`
+          ).then((body) => sortTimelineNewestFirst(body.events ?? [])),
+          defaults.timeline
+        )
+      : Promise.resolve<RequestState<TimelineEvent[]>>({ data: defaults.timeline }),
     state(
       apiGet<ApiEnvelope<{ coverage: CoverageRecord[] }>>(
         scope,
@@ -514,20 +557,24 @@ async function loadEstateInstanceDashboard(
       defaults.coverage
     ),
     estateTopologyState(scope, topologyCache),
-    state(
-      apiGet<ApiEnvelope<{ scripts: BrowserScript[] }>>(
-        scope,
-        `/api/v1/browser/scripts?${scoped}&since=${encodeURIComponent(since)}&limit=500`
-      ).then((body) => body.scripts ?? []),
-      defaults.browserScripts
-    ),
-    state(
-      apiGet<ApiEnvelope<{ allowlist: BrowserAllowlistEntry[] }>>(
-        scope,
-        `/api/v1/browser/script-allowlist?${scoped}`
-      ).then((body) => body.allowlist ?? []),
-      defaults.allowlist
-    ),
+    includeBrowser
+      ? state(
+          apiGet<ApiEnvelope<{ scripts: BrowserScript[] }>>(
+            scope,
+            `/api/v1/browser/scripts?${scoped}&since=${encodeURIComponent(since)}&limit=500`
+          ).then((body) => body.scripts ?? []),
+          defaults.browserScripts
+        )
+      : Promise.resolve<RequestState<BrowserScript[]>>({ data: defaults.browserScripts }),
+    includeBrowser
+      ? state(
+          apiGet<ApiEnvelope<{ allowlist: BrowserAllowlistEntry[] }>>(
+            scope,
+            `/api/v1/browser/script-allowlist?${scoped}`
+          ).then((body) => body.allowlist ?? []),
+          defaults.allowlist
+        )
+      : Promise.resolve<RequestState<BrowserAllowlistEntry[]>>({ data: defaults.allowlist })
   ]);
 
   return { ...shared, findings, timeline, coverage, topology, browserScripts, allowlist };
