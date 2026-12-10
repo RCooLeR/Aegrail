@@ -62,6 +62,7 @@ type HubOptions struct {
 	// addressLimiter the wider per-address limits; both in process, behind Redis when configured.
 	authLimiter    *webauth.Limiter
 	addressLimiter *webauth.Limiter
+	wireReplay     *wireReplayCache
 }
 
 func NewHubRouter(meta domain.AppMeta, hub *hubapp.Hub, options HubOptions) http.Handler {
@@ -76,6 +77,9 @@ func NewHubRouter(meta domain.AppMeta, hub *hubapp.Hub, options HubOptions) http
 	}
 	if options.addressLimiter == nil {
 		options.addressLimiter = webauth.NewLimiter(signInAddressLimit, defaultAuthRateWindow, options.Now)
+	}
+	if options.wireReplay == nil {
+		options.wireReplay = newWireReplayCache()
 	}
 	if hub != nil && hub.HubUsersConfigured() && strings.TrimSpace(options.DashboardCSRFSecret) == "" {
 		panic("DashboardCSRFSecret is required when Hub dashboard users are configured")
@@ -195,6 +199,7 @@ func NewHubRouter(meta domain.AppMeta, hub *hubapp.Hub, options HubOptions) http
 	router.Post("/api/v1/inventory/nodes", withHubAuth(hub, options, "admin", createInventoryNodeHandler(hub, options)))
 	router.Patch("/api/v1/inventory/hosts/{id}", withHubAuth(hub, options, "admin", updateInventoryHostHandler(hub)))
 	router.Patch("/api/v1/inventory/agents/{id}", withHubAuth(hub, options, "admin", updateInventoryAgentHandler(hub)))
+	router.Post("/api/v1/inventory/agents/{id}/rotate-key", withHubAuth(hub, options, "admin", rotateInventoryAgentKeyHandler(hub, options)))
 	mountDashboard(router, options.DashboardDir)
 	return router
 }
@@ -3021,7 +3026,7 @@ func securityHeadersMiddleware(options HubOptions) func(http.Handler) http.Handl
 
 func decodeIngestBody(r *http.Request, body []byte, hub *hubapp.Hub, options HubOptions) ([]byte, string, error) {
 	var envelope wire.Envelope
-	if err := json.Unmarshal(body, &envelope, json.RejectUnknownMembers(true)); err != nil || envelope.Schema != wire.EnvelopeSchema {
+	if err := json.Unmarshal(body, &envelope, json.RejectUnknownMembers(true)); err != nil || (envelope.Schema != wire.EnvelopeSchema && envelope.Schema != wire.EnvelopeSchemaV2) {
 		return nil, "", errors.New("encrypted wire envelope is required")
 	}
 	if strings.TrimSpace(options.WirePrivateKey) == "" {
@@ -3037,20 +3042,43 @@ func decodeIngestBody(r *http.Request, body []byte, hub *hubapp.Hub, options Hub
 	if strings.TrimSpace(agent.NodePublicKey) == "" {
 		return nil, "", fmt.Errorf("node %q does not have a wire public key", envelope.NodeID)
 	}
-	plaintext, err := wire.Decrypt(envelope, agent.NodePublicKey, options.WirePrivateKey, options.Now(), options.WireTimestampSkew)
+	now := options.Now()
+	skew := options.WireTimestampSkew
+	if skew <= 0 {
+		skew = 5 * time.Minute
+	}
+	plaintext, err := wire.Decrypt(envelope, agent.NodePublicKey, options.WirePrivateKey, now, skew)
+	usedPreviousKey := false
+	if err != nil && strings.TrimSpace(agent.PreviousNodePublicKey) != "" {
+		if prevPlaintext, prevErr := wire.Decrypt(envelope, agent.PreviousNodePublicKey, options.WirePrivateKey, now, skew); prevErr == nil {
+			plaintext = prevPlaintext
+			err = nil
+			usedPreviousKey = true
+		}
+	}
 	if err != nil {
 		return nil, "", err
+	}
+	if !options.wireReplay.checkAndMark(envelope.NodeID, envelope.Nonce, now, skew*2) {
+		return nil, "", errors.New("replayed wire envelope nonce rejected")
+	}
+	if !usedPreviousKey && strings.TrimSpace(agent.PreviousNodePublicKey) != "" {
+		_ = hub.ClearPreviousAgentPublicKey(r.Context(), agent.AgentID)
 	}
 	return plaintext, wireEnvelopeSignature(envelope), nil
 }
 
 func wireEnvelopeSignature(envelope wire.Envelope) string {
-	sum := sha256.Sum256([]byte(envelope.NodeID + "\n" + envelope.Timestamp + "\n" + envelope.Nonce + "\n" + envelope.Ciphertext))
-	return "wire:v1:" + envelope.NodeID + ":" + hex.EncodeToString(sum[:])
+	sum := sha256.Sum256([]byte(envelope.Schema + "\n" + envelope.NodeID + "\n" + envelope.Timestamp + "\n" + envelope.EphemeralPublicKey + "\n" + envelope.Nonce + "\n" + envelope.Ciphertext))
+	prefix := "wire:v1:"
+	if envelope.Schema == wire.EnvelopeSchemaV2 {
+		prefix = "wire:v2:"
+	}
+	return prefix + envelope.NodeID + ":" + hex.EncodeToString(sum[:])
 }
 
 func verifyWireEnvelopeMatchesBatch(signature string, agentID string) error {
-	if !strings.HasPrefix(signature, "wire:v1:") {
+	if !strings.HasPrefix(signature, "wire:v1:") && !strings.HasPrefix(signature, "wire:v2:") {
 		return nil
 	}
 	parts := strings.SplitN(signature, ":", 4)

@@ -307,8 +307,8 @@ func ValidateServerConfig(config ServerConfig) error {
 	if !isHTTPURL(config.Hub.URL) {
 		issues = append(issues, "hub.url must be an absolute http or https URL")
 	}
-	if config.Hub.Protocol != "aegrail-wire-v1" {
-		issues = append(issues, "hub.protocol must be aegrail-wire-v1")
+	if config.Hub.Protocol != "aegrail-wire-v1" && config.Hub.Protocol != "aegrail-wire-v2" {
+		issues = append(issues, "hub.protocol must be aegrail-wire-v1 or aegrail-wire-v2")
 	}
 	if config.Hub.HubPublicKey == "" {
 		issues = append(issues, "hub.hub_public_key is required")

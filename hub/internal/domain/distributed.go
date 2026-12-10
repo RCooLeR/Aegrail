@@ -94,16 +94,18 @@ type HostUpdate struct {
 }
 
 type Agent struct {
-	ID            ID
-	HostID        ID
-	AgentID       string
-	Fingerprint   string
-	Version       string
-	LastSeenAt    *time.Time
-	WireProtocol  string
-	NodePublicKey string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID                    ID
+	HostID                ID
+	AgentID               string
+	Fingerprint           string
+	Version               string
+	LastSeenAt            *time.Time
+	WireProtocol          string
+	NodePublicKey         string
+	PreviousNodePublicKey string
+	KeyRotatedAt          *time.Time
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 type AgentUpdate struct {

@@ -719,7 +719,15 @@ func (r *Runtime) RetryFailed(ctx context.Context, limit int) (RetryFailedResult
 
 func (r *Runtime) sendBatch(ctx context.Context, identity Identity, nodeSecret string, body []byte) error {
 	endpoint := strings.TrimRight(strings.TrimSpace(identity.HubURL), "/") + "/api/v1/ingest/events"
-	envelope, err := wire.Encrypt(body, identity.AgentID, nodeSecret, identity.HubPublicKey, r.now())
+	var (
+		envelope wire.Envelope
+		err      error
+	)
+	if strings.TrimSpace(identity.HubProtocol) == "aegrail-wire-v2" {
+		envelope, err = wire.EncryptV2(body, identity.AgentID, nodeSecret, identity.HubPublicKey, r.now())
+	} else {
+		envelope, err = wire.Encrypt(body, identity.AgentID, nodeSecret, identity.HubPublicKey, r.now())
+	}
 	if err != nil {
 		return err
 	}
@@ -762,7 +770,7 @@ func validateIdentity(identity Identity) error {
 	switch {
 	case identity.HubURL == "":
 		return errors.New("hub url is required")
-	case strings.TrimSpace(identity.HubProtocol) != "" && strings.TrimSpace(identity.HubProtocol) != "aegrail-wire-v1":
+	case strings.TrimSpace(identity.HubProtocol) != "" && strings.TrimSpace(identity.HubProtocol) != "aegrail-wire-v1" && strings.TrimSpace(identity.HubProtocol) != "aegrail-wire-v2":
 		return errors.New("hub protocol must be aegrail-wire-v1")
 	case identity.Org == "":
 		return errors.New("organization is required")

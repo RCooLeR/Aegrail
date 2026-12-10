@@ -2,9 +2,17 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/rcooler/aegrail/hub/internal/domain"
 )
+
+// AgentKeyRotationRepository optionally supports explicit, operator-initiated
+// zero-downtime Agent key rotation without enforcing automatic key expiration.
+type AgentKeyRotationRepository interface {
+	RotateAgentPublicKey(ctx context.Context, agentRowID domain.ID, newPublicKey string, newFingerprint string, rotatedAt time.Time) (domain.Agent, error)
+	ClearPreviousAgentPublicKey(ctx context.Context, agentID string) error
+}
 
 type InventoryRepository interface {
 	SaveOrganization(ctx context.Context, organization domain.Organization) (domain.Organization, error)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -448,11 +449,41 @@ func (r *InventoryRepository) ListAgents(ctx context.Context, hostID domain.ID) 
 
 func (r *InventoryRepository) FindAgentByAgentID(ctx context.Context, agentID string) (domain.Agent, bool, error) {
 	var item domain.Agent
-	err := r.pool.QueryRow(ctx, `SELECT id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, created_at, updated_at FROM agents WHERE agent_id = $1`, agentID).Scan(
-		&item.ID, &item.HostID, &item.AgentID, &item.Fingerprint, &item.Version, &item.LastSeenAt, &item.WireProtocol, &item.NodePublicKey, &item.CreatedAt, &item.UpdatedAt,
+	err := r.pool.QueryRow(ctx, `SELECT id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, previous_node_public_key, key_rotated_at, created_at, updated_at FROM agents WHERE agent_id = $1`, agentID).Scan(
+		&item.ID, &item.HostID, &item.AgentID, &item.Fingerprint, &item.Version, &item.LastSeenAt, &item.WireProtocol, &item.NodePublicKey, &item.PreviousNodePublicKey, &item.KeyRotatedAt, &item.CreatedAt, &item.UpdatedAt,
 	)
 	ok, err := found(err)
 	return item, ok, err
+}
+
+func (r *InventoryRepository) RotateAgentPublicKey(ctx context.Context, agentRowID domain.ID, newPublicKey string, newFingerprint string, rotatedAt time.Time) (domain.Agent, error) {
+	if rotatedAt.IsZero() {
+		rotatedAt = time.Now().UTC()
+	}
+	var saved domain.Agent
+	err := r.pool.QueryRow(ctx, `
+		UPDATE agents
+		SET previous_node_public_key = node_public_key,
+		    node_public_key = $2,
+		    fingerprint = $3,
+		    key_rotated_at = $4,
+		    updated_at = $4
+		WHERE id = $1
+		RETURNING id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, previous_node_public_key, key_rotated_at, created_at, updated_at
+	`, agentRowID, newPublicKey, newFingerprint, rotatedAt.UTC()).Scan(
+		&saved.ID, &saved.HostID, &saved.AgentID, &saved.Fingerprint, &saved.Version, &saved.LastSeenAt, &saved.WireProtocol, &saved.NodePublicKey, &saved.PreviousNodePublicKey, &saved.KeyRotatedAt, &saved.CreatedAt, &saved.UpdatedAt,
+	)
+	return saved, err
+}
+
+func (r *InventoryRepository) ClearPreviousAgentPublicKey(ctx context.Context, agentID string) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE agents
+		SET previous_node_public_key = '',
+		    updated_at = now()
+		WHERE agent_id = $1 AND previous_node_public_key <> ''
+	`, agentID)
+	return err
 }
 
 func (r *InventoryRepository) GetInventoryIngestScope(ctx context.Context, organizationSlug string, projectSlug string, environmentSlug string, hostSlug string, agentID string, appSlug string, serviceSlug string) (ports.InventoryIngestScopePath, bool, error) {
