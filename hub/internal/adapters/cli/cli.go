@@ -232,6 +232,13 @@ func hubServeCommand(meta domain.AppMeta) *urfavecli.Command {
 			}) {
 				container.Logger.Info().Int("workers", c.Int("correlation-workers")).Msg("started redis correlation workers")
 			}
+			if container.Hub.StartLivenessWorker(ctx, hubapp.LivenessWorkerOptions{
+				OnError: func(err error) {
+					container.Logger.Error().Err(err).Msg("agent liveness worker failed")
+				},
+			}) {
+				container.Logger.Info().Msg("started agent liveness monitor worker")
+			}
 			var ingestDebugLog func(stage string, fields map[string]any)
 			if container.Config.Hub.IngestDebug {
 				container.Logger.Info().Msg("hub ingest debug logging enabled")

@@ -143,6 +143,11 @@ func (h *Hub) IngestEvents(ctx context.Context, input IngestEventsInput) (Ingest
 				h.backgroundError(err)
 			}
 		}
+		if err := h.EvaluateCollectorCoverageEvents(context.Background(), scope.Organization.ID, scope.Project.ID, scope.Environment.ID, scope.App.ID, savedEvents); err != nil {
+			if h.backgroundError != nil {
+				h.backgroundError(err)
+			}
+		}
 		h.publishStreamEvent(StreamEvent{
 			Type:        "ingest.accepted",
 			Org:         scope.Organization.Slug,

@@ -109,6 +109,7 @@ func (c *Container) ConnectDatabase(ctx context.Context) error {
 		Locks:              locks,
 		RateLimiter:        rateLimiter,
 		Users:              postgres.NewHubUserRepository(pool),
+		APITokens:          postgres.NewHubAPITokenRepository(pool),
 		PushSubscriptions:  pushSubscriptions,
 		Notifications:      notificationSink,
 		NotificationOutbox: findingRepository,

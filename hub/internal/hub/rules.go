@@ -132,6 +132,14 @@ func ruleHasActionHint(ruleID string, action RuleActionHint) bool {
 func defaultRuleDefinitions() []RuleDefinition {
 	ids := []string{
 		"probable-incident-chain",
+		"agent-heartbeat-stale",
+		"collector-coverage-degraded",
+		"surface-tls-expiring",
+		"surface-tls-changed",
+		"surface-security-header-drift",
+		"surface-dns-record-changed",
+		"software-version-changed",
+		"waf-bypass-to-file-change",
 		"web-to-file-change",
 		"file-change-to-sensitive-followup",
 		"file-change-to-db-security-change",
