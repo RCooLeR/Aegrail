@@ -168,10 +168,10 @@ func requireSignInSession(w http.ResponseWriter, r *http.Request, hub *hubapp.Hu
 }
 
 // allowSignInAttempt applies one limit to key: in Redis when configured, and always in process.
-func allowSignInAttempt(r *http.Request, hub *hubapp.Hub, limiter *webauth.Limiter, limit int, key string) (bool, error) {
-	remote := "unknown"
-	if ip := requestRemoteIP(r); ip != nil {
-		remote = ip.String()
+func allowSignInAttempt(r *http.Request, hub *hubapp.Hub, options HubOptions, limiter *webauth.Limiter, limit int, key string) (bool, error) {
+	remote := strings.TrimSpace(requestAuditRemoteIP(r, options))
+	if remote == "" {
+		remote = "unknown"
 	}
 	key = remote + "|" + key
 	if hub != nil {
@@ -185,7 +185,7 @@ func allowSignInAttempt(r *http.Request, hub *hubapp.Hub, limiter *webauth.Limit
 
 // limitSignIn answers 429 when key is over its limit and reports whether the request may go on.
 func limitSignIn(w http.ResponseWriter, r *http.Request, hub *hubapp.Hub, options HubOptions, limiter *webauth.Limiter, limit int, key string) bool {
-	allowed, err := allowSignInAttempt(r, hub, limiter, limit, key)
+	allowed, err := allowSignInAttempt(r, hub, options, limiter, limit, key)
 	if err != nil {
 		writeSignInFailure(w, options, err)
 		return false
@@ -456,7 +456,7 @@ func federationCallbackHandler(hub *hubapp.Hub, options HubOptions) http.Handler
 			landOnDashboard(w, r, options, "signin=failed")
 			return
 		}
-		if allowed, err := allowSignInAttempt(r, hub, options.addressLimiter, callbackLimit, "federation-callback"); err != nil || !allowed {
+		if allowed, err := allowSignInAttempt(r, hub, options, options.addressLimiter, callbackLimit, "federation-callback"); err != nil || !allowed {
 			landOnDashboard(w, r, options, "signin=failed")
 			return
 		}

@@ -60,7 +60,7 @@ const (
 
 func (h *Hub) IngestEvents(ctx context.Context, input IngestEventsInput) (IngestEventsResult, error) {
 	if h.ingest == nil {
-		return IngestEventsResult{}, errors.New("ingest repository is not configured")
+		return IngestEventsResult{}, fmt.Errorf("%w: ingest repository is not configured", ErrHubUnavailable)
 	}
 	if err := h.requireInventory(); err != nil {
 		return IngestEventsResult{}, err
@@ -123,7 +123,7 @@ func (h *Hub) IngestEvents(ctx context.Context, input IngestEventsInput) (Ingest
 
 	savedBatch, savedEvents, created, err := h.ingest.SaveIngestBatch(ctx, batch, events)
 	if err != nil {
-		return IngestEventsResult{}, err
+		return IngestEventsResult{}, wrapStorageError(err)
 	}
 	if created {
 		if err := h.autoCorrelateIngestEvents(context.Background(), scope.Organization.Slug, scope.Project.Slug, scope.Environment.Slug, scope.App.Slug, savedEvents); err != nil {
@@ -154,7 +154,7 @@ func (h *Hub) resolveIngestScope(ctx context.Context, input IngestEventsInput) (
 	if scopeRepository, ok := h.inventory.(ports.InventoryIngestScopeRepository); ok {
 		scope, found, err := scopeRepository.GetInventoryIngestScope(ctx, orgSlug, projectSlug, environmentSlug, hostSlug, agentID, appSlug, serviceSlug)
 		if err != nil {
-			return ports.InventoryIngestScopePath{}, err
+			return ports.InventoryIngestScopePath{}, wrapStorageError(err)
 		}
 		if found {
 			return scope, nil
@@ -515,7 +515,7 @@ func (h *Hub) resolveServicePath(ctx context.Context, organizationSlug string, p
 	}
 	service, ok, err := h.inventory.FindServiceBySlug(ctx, app.ID, slug)
 	if err != nil {
-		return domain.Service{}, err
+		return domain.Service{}, wrapStorageError(err)
 	}
 	if !ok {
 		return domain.Service{}, fmt.Errorf("%w: service %q does not exist in app %q", ErrHubNotFound, slug, app.Slug)
@@ -530,7 +530,7 @@ func (h *Hub) resolveAgent(ctx context.Context, hostID domain.ID, agentID string
 	}
 	agent, ok, err := h.inventory.FindAgentByAgentID(ctx, agentID)
 	if err != nil {
-		return domain.Agent{}, err
+		return domain.Agent{}, wrapStorageError(err)
 	}
 	if !ok {
 		return domain.Agent{}, fmt.Errorf("%w: agent %q does not exist", ErrHubNotFound, agentID)

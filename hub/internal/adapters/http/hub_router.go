@@ -681,6 +681,10 @@ func ingestEventsHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
 				"wire_node": ingestWireNodeID(body),
 				"error":     err.Error(),
 			})
+			if isTransientHubError(err) {
+				writeError(w, http.StatusServiceUnavailable, "ingest temporarily unavailable")
+				return
+			}
 			writeError(w, http.StatusUnauthorized, err.Error())
 			return
 		}
@@ -828,12 +832,8 @@ func requestAuditRemoteIP(r *http.Request, options HubOptions) string {
 		return ""
 	}
 	if trustedForwardedHeaders(r, options) {
-		forwardedFor := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
-		if forwardedFor != "" {
-			first := strings.TrimSpace(strings.Split(forwardedFor, ",")[0])
-			if ip := net.ParseIP(strings.Trim(first, "[]")); ip != nil {
-				return ip.String()
-			}
+		if forwardedIP := rightmostUntrustedForwardedIP(r.Header.Values("X-Forwarded-For"), options); forwardedIP != nil {
+			return forwardedIP.String()
 		}
 		forwardedRealIP := strings.TrimSpace(r.Header.Get("X-Real-IP"))
 		if forwardedRealIP != "" {
@@ -846,6 +846,33 @@ func requestAuditRemoteIP(r *http.Request, options HubOptions) string {
 		return ip.String()
 	}
 	return ""
+}
+
+func rightmostUntrustedForwardedIP(headerValues []string, options HubOptions) net.IP {
+	if len(headerValues) == 0 {
+		return nil
+	}
+	var hops []net.IP
+	for _, value := range headerValues {
+		for part := range strings.SplitSeq(value, ",") {
+			trimmed := strings.Trim(strings.TrimSpace(part), "[]")
+			if trimmed == "" {
+				continue
+			}
+			if ip := net.ParseIP(trimmed); ip != nil {
+				hops = append(hops, ip)
+			}
+		}
+	}
+	if len(hops) == 0 {
+		return nil
+	}
+	for index := len(hops) - 1; index >= 0; index-- {
+		if !isTrustedProxyIP(hops[index], options) {
+			return hops[index]
+		}
+	}
+	return hops[0]
 }
 
 func listRulesHandler(hub *hubapp.Hub) http.HandlerFunc {
@@ -2983,7 +3010,7 @@ func decodeIngestBody(r *http.Request, body []byte, hub *hubapp.Hub, options Hub
 	}
 	agent, ok, err := hub.FindAgentByAgentID(r.Context(), envelope.NodeID)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("%w: %w", hubapp.ErrHubUnavailable, err)
 	}
 	if !ok {
 		return nil, "", fmt.Errorf("node %q is not registered", envelope.NodeID)
@@ -3146,6 +3173,13 @@ func trustedForwardedHeaders(r *http.Request, options HubOptions) bool {
 	if ip == nil {
 		return false
 	}
+	return isTrustedProxyIP(ip, options)
+}
+
+func isTrustedProxyIP(ip net.IP, options HubOptions) bool {
+	if ip == nil {
+		return false
+	}
 	if ip.IsLoopback() {
 		return true
 	}
@@ -3201,12 +3235,36 @@ func writeError(w http.ResponseWriter, status int, message string) {
 }
 
 func writeHubError(w http.ResponseWriter, err error) {
-	writeError(w, hubErrorStatus(err), err.Error())
+	status := hubErrorStatus(err)
+	message := ""
+	if err != nil {
+		message = err.Error()
+	}
+	if status == http.StatusServiceUnavailable {
+		message = "service temporarily unavailable"
+	}
+	writeError(w, status, message)
+}
+
+func isTransientHubError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, hubapp.ErrHubUnavailable) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
 }
 
 func hubErrorStatus(err error) int {
 	if err == nil {
 		return http.StatusBadRequest
+	}
+	if isTransientHubError(err) {
+		return http.StatusServiceUnavailable
 	}
 	if errors.Is(err, hubapp.ErrHubNotFound) {
 		return http.StatusNotFound

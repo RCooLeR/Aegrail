@@ -741,9 +741,18 @@ func (h *Hub) ListDeploymentMarkers(ctx context.Context, organizationSlug string
 
 func (h *Hub) requireInventory() error {
 	if h.inventory == nil {
-		return errors.New("inventory repository is not configured")
+		return fmt.Errorf("%w: inventory repository is not configured", ErrHubUnavailable)
 	}
 	return nil
+}
+
+func wrapStorageError(err error) error {
+	if err == nil || errors.Is(err, ErrHubNotFound) || errors.Is(err, ErrHubLastOwner) ||
+		errors.Is(err, ErrHubUserExists) || errors.Is(err, ErrAgentAlreadyProvisioned) ||
+		errors.Is(err, ErrHubUnavailable) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrHubUnavailable, err)
 }
 
 func (h *Hub) appMeta() domain.AppMeta {
@@ -767,7 +776,7 @@ func (h *Hub) resolveOrganization(ctx context.Context, organizationSlug string) 
 	}
 	org, ok, err := h.inventory.FindOrganizationBySlug(ctx, slug)
 	if err != nil {
-		return domain.Organization{}, err
+		return domain.Organization{}, wrapStorageError(err)
 	}
 	if !ok {
 		return domain.Organization{}, fmt.Errorf("%w: organization %q does not exist", ErrHubNotFound, slug)
@@ -786,7 +795,7 @@ func (h *Hub) resolveProjectPath(ctx context.Context, organizationSlug string, p
 	}
 	project, ok, err := h.inventory.FindProjectBySlug(ctx, org.ID, slug)
 	if err != nil {
-		return domain.Project{}, err
+		return domain.Project{}, wrapStorageError(err)
 	}
 	if !ok {
 		return domain.Project{}, fmt.Errorf("%w: project %q does not exist in organization %q", ErrHubNotFound, slug, org.Slug)
@@ -813,7 +822,7 @@ func (h *Hub) resolveEnvironmentContext(ctx context.Context, organizationSlug st
 	}
 	project, ok, err := h.inventory.FindProjectBySlug(ctx, org.ID, projectSlug)
 	if err != nil {
-		return domain.Organization{}, domain.Project{}, domain.Environment{}, err
+		return domain.Organization{}, domain.Project{}, domain.Environment{}, wrapStorageError(err)
 	}
 	if !ok {
 		return domain.Organization{}, domain.Project{}, domain.Environment{}, fmt.Errorf("%w: project %q does not exist in organization %q", ErrHubNotFound, projectSlug, org.Slug)
@@ -824,7 +833,7 @@ func (h *Hub) resolveEnvironmentContext(ctx context.Context, organizationSlug st
 	}
 	environment, ok, err := h.inventory.FindEnvironmentBySlug(ctx, project.ID, slug)
 	if err != nil {
-		return domain.Organization{}, domain.Project{}, domain.Environment{}, err
+		return domain.Organization{}, domain.Project{}, domain.Environment{}, wrapStorageError(err)
 	}
 	if !ok {
 		return domain.Organization{}, domain.Project{}, domain.Environment{}, fmt.Errorf("%w: environment %q does not exist in project %q", ErrHubNotFound, slug, project.Slug)
@@ -843,7 +852,7 @@ func (h *Hub) resolveAppPath(ctx context.Context, organizationSlug string, proje
 	}
 	app, ok, err := h.inventory.FindMonitoredAppBySlug(ctx, environment.ID, slug)
 	if err != nil {
-		return domain.MonitoredApp{}, err
+		return domain.MonitoredApp{}, wrapStorageError(err)
 	}
 	if !ok {
 		return domain.MonitoredApp{}, fmt.Errorf("%w: app %q does not exist in environment %q", ErrHubNotFound, slug, environment.Slug)
@@ -862,7 +871,7 @@ func (h *Hub) resolveHostPath(ctx context.Context, organizationSlug string, proj
 	}
 	host, ok, err := h.inventory.FindHostBySlug(ctx, environment.ID, slug)
 	if err != nil {
-		return domain.Host{}, err
+		return domain.Host{}, wrapStorageError(err)
 	}
 	if !ok {
 		return domain.Host{}, fmt.Errorf("%w: host %q does not exist in environment %q", ErrHubNotFound, slug, environment.Slug)
