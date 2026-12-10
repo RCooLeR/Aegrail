@@ -63,6 +63,23 @@ type HubFindingNotificationOutboxDeadLetterer interface {
 	DeadLetterHubFindingNotification(ctx context.Context, itemID domain.ID, leaseToken domain.ID, deadLetteredAt time.Time, lastError string) error
 }
 
+type HubDeadLetterNotificationItem struct {
+	ID             domain.ID `json:"id"`
+	FindingID      domain.ID `json:"finding_id"`
+	Transport      string    `json:"transport"`
+	AttemptCount   int       `json:"attempt_count"`
+	LastError      string    `json:"last_error"`
+	DeadLetteredAt time.Time `json:"dead_lettered_at"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// HubFindingNotificationOutboxInspector optionally lists and requeues dead-lettered
+// finding notifications for operator recovery.
+type HubFindingNotificationOutboxInspector interface {
+	ListDeadLetterHubFindingNotifications(ctx context.Context, limit int) ([]HubDeadLetterNotificationItem, error)
+	RetryDeadLetterHubFindingNotification(ctx context.Context, itemID domain.ID, now time.Time) (bool, error)
+}
+
 var ErrHubFindingNotificationLeaseLost = errors.New("hub finding notification outbox lease was lost")
 
 type PushSubscriptionRepository interface {

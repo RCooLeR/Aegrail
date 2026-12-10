@@ -28,7 +28,7 @@ func (h *Hub) applyDeploymentContextToFindings(ctx context.Context, environmentI
 		}
 		return findings, nil
 	}
-	if len(deployments) == 0 {
+	if len(deployments) == 0 && h.operations == nil {
 		return findings, nil
 	}
 
@@ -39,11 +39,15 @@ func (h *Hub) applyDeploymentContextToFindings(ctx context.Context, environmentI
 		if appID == "" {
 			appID = scopeAppID
 		}
-		active := activeDeploymentMarkers(deployments, appID, enriched[index].FirstEventAt, enriched[index].LastEventAt)
-		if len(active) == 0 {
-			continue
+		if active := activeDeploymentMarkers(deployments, appID, enriched[index].FirstEventAt, enriched[index].LastEventAt); len(active) > 0 {
+			enriched[index] = annotateFindingWithDeploymentContext(enriched[index], active)
 		}
-		enriched[index] = annotateFindingWithDeploymentContext(enriched[index], active)
+		if windows := h.activeMaintenanceWindowsForFinding(ctx, enriched[index]); len(windows) > 0 {
+			meta := cloneAnyMap(enriched[index].Metadata)
+			meta["maintenance_window"] = true
+			meta["maintenance_window_label"] = windows[0].Label
+			enriched[index].Metadata = meta
+		}
 	}
 	return enriched, nil
 }

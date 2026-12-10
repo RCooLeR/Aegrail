@@ -58,6 +58,10 @@ func (h *Hub) saveHubFindingsObserved(ctx context.Context, findings []domain.Hub
 	if h.findings == nil {
 		return nil, fmt.Errorf("finding repository is not configured")
 	}
+	findings = h.applyRuleOverridesToFindings(ctx, findings, time.Now().UTC())
+	if len(findings) == 0 {
+		return nil, nil
+	}
 	outboxWriter, durableOutbox := h.findings.(ports.HubFindingObservedOutboxWriter)
 	durableOutbox = durableOutbox && h.notificationOutbox != nil && h.notifications != nil
 	var (

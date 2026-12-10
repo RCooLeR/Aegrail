@@ -28,6 +28,7 @@ type Hub struct {
 	rateLimiter                ports.RateLimiter
 	users                      ports.HubUserRepository
 	apiTokens                  ports.HubAPITokenRepository
+	operations                 ports.HubOperationsRepository
 	maintenance                ports.HubMaintenanceRepository
 	pushSubscriptions          ports.PushSubscriptionRepository
 	notifications              ports.NotificationSink
@@ -66,6 +67,7 @@ type Dependencies struct {
 	RateLimiter        ports.RateLimiter
 	Users              ports.HubUserRepository
 	APITokens          ports.HubAPITokenRepository
+	Operations         ports.HubOperationsRepository
 	Maintenance        ports.HubMaintenanceRepository
 	PushSubscriptions  ports.PushSubscriptionRepository
 	Notifications      ports.NotificationSink
@@ -90,6 +92,7 @@ func New(deps Dependencies) *Hub {
 		rateLimiter:           deps.RateLimiter,
 		users:                 deps.Users,
 		apiTokens:             deps.APITokens,
+		operations:            deps.Operations,
 		maintenance:           deps.Maintenance,
 		pushSubscriptions:     deps.PushSubscriptions,
 		notifications:         deps.Notifications,

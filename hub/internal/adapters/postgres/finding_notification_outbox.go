@@ -284,3 +284,55 @@ func (r *HubFindingRepository) DeadLetterHubFindingNotification(ctx context.Cont
 	}
 	return nil
 }
+
+func (r *HubFindingRepository) ListDeadLetterHubFindingNotifications(ctx context.Context, limit int) ([]ports.HubDeadLetterNotificationItem, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT id::text, finding_id::text, transport, attempt_count,
+		       COALESCE(last_error, ''), dead_lettered_at, created_at
+		FROM hub_finding_notification_outbox
+		WHERE dead_lettered_at IS NOT NULL
+		ORDER BY dead_lettered_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]ports.HubDeadLetterNotificationItem, 0)
+	for rows.Next() {
+		var item ports.HubDeadLetterNotificationItem
+		if err := rows.Scan(
+			&item.ID, &item.FindingID, &item.Transport, &item.AttemptCount,
+			&item.LastError, &item.DeadLetteredAt, &item.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (r *HubFindingRepository) RetryDeadLetterHubFindingNotification(ctx context.Context, itemID domain.ID, now time.Time) (bool, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE hub_finding_notification_outbox
+		SET dead_lettered_at = NULL,
+		    attempt_count = 0,
+		    next_attempt_at = $2,
+		    leased_until = NULL,
+		    lease_token = NULL,
+		    updated_at = $2
+		WHERE id = $1
+		  AND dead_lettered_at IS NOT NULL
+		  AND delivered_at IS NULL
+	`, itemID, now.UTC())
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}

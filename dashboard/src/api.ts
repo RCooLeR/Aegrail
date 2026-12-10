@@ -1126,3 +1126,82 @@ function sortTimelineNewestFirst(events: TimelineEvent[]) {
     return new Date(right.received_time).getTime() - new Date(left.received_time).getTime();
   });
 }
+
+export interface HubAPITokenRecord {
+  id: string;
+  name: string;
+  token_prefix: string;
+  scopes: string[];
+  org?: string;
+  project?: string;
+  app?: string;
+  created_by?: string;
+  expires_at?: string;
+  last_used_at?: string;
+  revoked_at?: string;
+  created_at: string;
+}
+
+export interface DeadLetterNotificationRecord {
+  id: string;
+  finding_id: string;
+  transport: string;
+  attempt_count: number;
+  last_error: string;
+  dead_lettered_at: string;
+  created_at: string;
+}
+
+export async function bulkUpdateFindingStatuses(
+  scope: ApiScope,
+  findingIDs: string[],
+  status: string,
+  actor: string,
+  reason: string,
+  note: string
+): Promise<{ updated: number; failed_ids?: string[]; status: string }> {
+  return apiPost<{ updated: number; failed_ids?: string[]; status: string }>(
+    scope,
+    `/api/v1/findings/bulk-status`,
+    {
+      org: scope.org,
+      project: scope.project,
+      environment: scope.environment,
+      finding_ids: findingIDs,
+      status,
+      actor,
+      reason,
+      note
+    }
+  );
+}
+
+export async function loadAPITokens(scope: ApiScope): Promise<HubAPITokenRecord[]> {
+  return apiGet<{ tokens?: HubAPITokenRecord[] }>(scope, `/api/v1/access/tokens`).then((body) => body.tokens ?? []);
+}
+
+export async function createAPIToken(
+  scope: ApiScope,
+  input: { name: string; scopes: string[]; org?: string; project?: string; app?: string }
+): Promise<{ token: HubAPITokenRecord; plaintext: string }> {
+  return apiPost<{ token: HubAPITokenRecord; plaintext: string }>(scope, `/api/v1/access/tokens`, input);
+}
+
+export async function revokeAPIToken(scope: ApiScope, id: string): Promise<{ revoked: boolean }> {
+  return apiDelete<{ revoked: boolean }>(scope, `/api/v1/access/tokens/${encodeURIComponent(id)}`);
+}
+
+export async function loadDeadLetterNotifications(scope: ApiScope, limit = 50): Promise<DeadLetterNotificationRecord[]> {
+  return apiGet<{ items?: DeadLetterNotificationRecord[] }>(
+    scope,
+    `/api/v1/notifications/outbox/dead-letter?limit=${limit}`
+  ).then((body) => body.items ?? []);
+}
+
+export async function retryDeadLetterNotification(scope: ApiScope, id: string): Promise<{ retried: boolean }> {
+  return apiPost<{ retried: boolean }>(
+    scope,
+    `/api/v1/notifications/outbox/${encodeURIComponent(id)}/retry`,
+    {}
+  );
+}

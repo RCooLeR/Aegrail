@@ -3,6 +3,7 @@ import { type FormEvent, useDeferredValue, useEffect, useEffectEvent, useMemo, u
 import {
   acceptFindingsBaseline,
   allowBrowserScriptFromFinding,
+  bulkUpdateFindingStatuses,
   createBrowserScriptAllowlistEntry,
   createDeployment,
   generateModelAnalysisFromFinding,
@@ -843,9 +844,44 @@ export function useDashboardController() {
       const actor = actionState.actor.trim() || auth?.user?.email || "dashboard";
       const reason = actionState.reason.trim() || defaultStatusReason(status);
       const note = actionState.note.trim() || defaultStatusNote(status);
+      const byEnv = new Map<string, { scope: ApiScope; rows: IssueRow[] }>();
       for (const row of rows) {
-        const finding = await updateFindingStatus(row.instance.scope, row.finding, status, actor, reason, note);
-        updates.push({ finding, instanceKey: row.instance.key, previous: row.finding });
+        const key = `${row.instance.scope.org}\u0000${row.instance.scope.project}\u0000${row.instance.scope.environment}`;
+        const group = byEnv.get(key);
+        if (group) {
+          group.rows.push(row);
+        } else {
+          byEnv.set(key, { scope: row.instance.scope, rows: [row] });
+        }
+      }
+      const nowISO = new Date().toISOString();
+      for (const group of byEnv.values()) {
+        const res = await bulkUpdateFindingStatuses(
+          group.scope,
+          group.rows.map((r) => r.finding.id),
+          status,
+          actor,
+          reason,
+          note
+        );
+        const failedSet = new Set(res.failed_ids ?? []);
+        for (const row of group.rows) {
+          if (failedSet.has(row.finding.id)) {
+            continue;
+          }
+          updates.push({
+            finding: {
+              ...row.finding,
+              status: res.status || status,
+              status_actor: actor,
+              status_reason: reason,
+              status_note: note,
+              status_updated_at: nowISO
+            },
+            instanceKey: row.instance.key,
+            previous: row.finding
+          });
+        }
       }
       applyFindingUpdates(setEstate, updates);
       applyIssueQueueUpdates(setIssueQueueByInstance, updates, issueQueueStatus);

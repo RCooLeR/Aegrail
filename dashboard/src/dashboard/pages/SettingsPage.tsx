@@ -6,11 +6,18 @@ import {
   createInventoryNode,
   createInventorySite,
   createHubUser,
+  createAPIToken,
   defaultScope,
   deletePushSubscription,
+  loadAPITokens,
+  loadDeadLetterNotifications,
   loadHubUsers,
   loadPushNotificationConfig,
+  retryDeadLetterNotification,
+  revokeAPIToken,
   savePushSubscription,
+  type DeadLetterNotificationRecord,
+  type HubAPITokenRecord,
   updateInventoryAgent,
   updateInventoryApp,
   updateInventoryCompany,
@@ -34,7 +41,7 @@ import { InventorySummary } from "../components/summary";
 import { Spinner, UiIcon } from "../components/UiIcon";
 import { aegrailSecurityLabels } from "../components/AuthGate";
 
-type SettingsTab = "profile" | "security" | "scope" | "triage" | "companies" | "sites" | "nodes" | "users" | "inventory";
+type SettingsTab = "profile" | "security" | "scope" | "triage" | "companies" | "sites" | "nodes" | "users" | "integrations" | "inventory";
 
 const tabs: Array<{ key: SettingsTab; label: string }> = [
   { key: "profile", label: "Profile" },
@@ -45,6 +52,7 @@ const tabs: Array<{ key: SettingsTab; label: string }> = [
   { key: "sites", label: "Sites" },
   { key: "nodes", label: "Nodes" },
   { key: "users", label: "Users" },
+  { key: "integrations", label: "Tokens & Outbox" },
   { key: "inventory", label: "Inventory" }
 ];
 
@@ -166,6 +174,7 @@ export function SettingsPage({
       {activeTab === "sites" && <SitesSettings inventory={inventory} onRefresh={onRefresh} scope={scope} sites={allSites} />}
       {activeTab === "nodes" && <NodesSettings instances={allInstances} inventory={inventory} onRefresh={onRefresh} scope={scope} />}
       {activeTab === "users" && <UserAccessManager currentUser={user} scope={scope} />}
+      {activeTab === "integrations" && <IntegrationsSettings scope={scope} />}
       {activeTab === "inventory" && (
         <Panel title="Inventory">
           <InventorySummary organizations={inventory} />
@@ -1195,6 +1204,187 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
               ))}
               {users.length === 0 && (
                 <tr><td colSpan={7}><EmptyState title="No users yet" /></td></tr>
+              )}
+            </tbody>
+          </ResponsiveTable>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+function IntegrationsSettings({ scope }: { scope: ApiScope }) {
+  const [tokens, setTokens] = useState<HubAPITokenRecord[]>([]);
+  const [deadLetters, setDeadLetters] = useState<DeadLetterNotificationRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [createdPlaintext, setCreatedPlaintext] = useState("");
+  const [name, setName] = useState("");
+  const [selectedScope, setSelectedScope] = useState("deployments:write");
+  const [tokenOrg, setTokenOrg] = useState("");
+
+  async function reload() {
+    setLoading(true);
+    setError("");
+    try {
+      const [loadedTokens, loadedDeadLetters] = await Promise.all([
+        loadAPITokens(scope),
+        loadDeadLetterNotifications(scope, 50)
+      ]);
+      setTokens(loadedTokens);
+      setDeadLetters(loadedDeadLetters);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void reload();
+  }, [scope.baseUrl]);
+
+  async function handleCreateToken(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    setCreatedPlaintext("");
+    try {
+      const created = await createAPIToken(scope, {
+        name: name.trim(),
+        scopes: [selectedScope],
+        org: tokenOrg.trim() || undefined
+      });
+      setCreatedPlaintext(created.plaintext);
+      setName("");
+      setNotice(`Created API token "${created.token.name}". Copy the secret now; it will not be shown again.`);
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRevoke(id: string) {
+    setError("");
+    setNotice("");
+    try {
+      await revokeAPIToken(scope, id);
+      setNotice("Revoked API token.");
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRetryDeadLetter(id: string) {
+    setError("");
+    setNotice("");
+    try {
+      await retryDeadLetterNotification(scope, id);
+      setNotice("Requeued notification for immediate delivery.");
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return (
+    <div className="stack">
+      {error && <InlineAlert message={error} />}
+      {notice && <InlineSuccess message={notice} />}
+      {createdPlaintext && (
+        <Panel title="New API Token Secret (shown once)">
+          <code style={{ wordBreak: "break-all" }}>{createdPlaintext}</code>
+        </Panel>
+      )}
+      <Panel title="Create Scoped API Token">
+        <form className="form" onSubmit={(e) => void handleCreateToken(e)}>
+          <TextInput label="Token name" value={name} placeholder="github-actions-deploy" onChange={setName} />
+          <Field label="Scope">
+            {(control) => (
+              <Select {...control} value={selectedScope} onChange={(e) => setSelectedScope(e.target.value)}>
+                <option value="deployments:write">deployments:write (CI/CD markers)</option>
+                <option value="reports:read">reports:read (Read-only reports)</option>
+                <option value="gate:feed">gate:feed (AegrailGate IP policy feed)</option>
+              </Select>
+            )}
+          </Field>
+          <TextInput label="Restrict to company slug (optional)" value={tokenOrg} placeholder="All companies" onChange={setTokenOrg} />
+          <div className="actions-row">
+            <Button type="submit" disabled={!name.trim()}>Create token</Button>
+          </div>
+        </form>
+      </Panel>
+      <Panel title="API Tokens">
+        {loading ? <LoadingBlock title="Loading API tokens..." /> : (
+          <ResponsiveTable>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Prefix</th>
+                <th>Scopes</th>
+                <th>Company</th>
+                <th>Last used</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tokens.map((tok) => (
+                <tr key={tok.id}>
+                  <td>{tok.name}</td>
+                  <td><code>{tok.token_prefix}…</code></td>
+                  <td>{tok.scopes.join(", ")}</td>
+                  <td>{tok.org || "Any"}</td>
+                  <td>{tok.last_used_at ? formatRelative(tok.last_used_at) : "Never"}</td>
+                  <td><StatusPill value={tok.revoked_at ? "revoked" : "active"} /></td>
+                  <td>
+                    {!tok.revoked_at && (
+                      <button className="btn" type="button" onClick={() => void handleRevoke(tok.id)}>
+                        Revoke
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {tokens.length === 0 && (
+                <tr><td colSpan={7}><EmptyState title="No API tokens yet" /></td></tr>
+              )}
+            </tbody>
+          </ResponsiveTable>
+        )}
+      </Panel>
+      <Panel title="Dead-Letter Notification Outbox">
+        {loading ? <LoadingBlock title="Loading dead-letter queue..." /> : (
+          <ResponsiveTable>
+            <thead>
+              <tr>
+                <th>Transport</th>
+                <th>Finding</th>
+                <th>Attempts</th>
+                <th>Last error</th>
+                <th>Dead-lettered</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {deadLetters.map((item) => (
+                <tr key={item.id}>
+                  <td>{item.transport}</td>
+                  <td><code>{item.finding_id.slice(0, 8)}</code></td>
+                  <td>{item.attempt_count}</td>
+                  <td><small>{item.last_error}</small></td>
+                  <td>{formatDate(item.dead_lettered_at)}</td>
+                  <td>
+                    <button className="btn" type="button" onClick={() => void handleRetryDeadLetter(item.id)}>
+                      Retry now
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {deadLetters.length === 0 && (
+                <tr><td colSpan={6}><EmptyState title="No dead-lettered notifications" /></td></tr>
               )}
             </tbody>
           </ResponsiveTable>
