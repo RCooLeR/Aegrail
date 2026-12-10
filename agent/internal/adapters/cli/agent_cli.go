@@ -281,6 +281,11 @@ func agentRunCommand() *urfavecli.Command {
 					return err
 				}
 				result.Queued += browserResult.Queued
+				surfaceQueued, surfaceWarnings := runConfiguredSurfaceChecks(ctx, runtime, config, bootstrap)
+				for _, warn := range surfaceWarnings {
+					fmt.Fprintf(c.Root().ErrWriter, "%s\n", warn)
+				}
+				result.Queued += surfaceQueued
 				var coverageResult agent.ServerConfigCoverageRunResult
 				if !bootstrap {
 					coverageResult, err = runtime.QueueServerConfigCoverage(ctx, config)
@@ -806,6 +811,85 @@ func runConfiguredBrowserCrawls(ctx context.Context, runtime *agent.Runtime, con
 		summary.Sites = append(summary.Sites, siteSummary)
 	}
 	return summary, nil
+}
+
+func runConfiguredSurfaceChecks(ctx context.Context, runtime *agent.Runtime, config agent.ServerConfig, bootstrap bool) (int, []string) {
+	queued := 0
+	var warnings []string
+	for _, site := range config.Sites {
+		if !site.Surface.Enabled {
+			continue
+		}
+		schedule := 6 * time.Hour
+		if site.Surface.Schedule != "" {
+			if parsed, err := time.ParseDuration(site.Surface.Schedule); err == nil && parsed > 0 {
+				schedule = parsed
+			}
+		}
+		schedulePath := agent.SiteStatePath(config, site, "surface-schedule.txt")
+		if !bootstrap {
+			if info, err := os.Stat(schedulePath); err == nil && time.Since(info.ModTime()) < schedule {
+				continue
+			}
+		}
+		timeout := 10 * time.Second
+		if site.Surface.Timeout != "" {
+			if parsed, err := time.ParseDuration(site.Surface.Timeout); err == nil && parsed > 0 {
+				timeout = parsed
+			}
+		}
+		checkTLS := site.Surface.CheckTLS == nil || *site.Surface.CheckTLS
+		checkHeaders := site.Surface.CheckHeaders == nil || *site.Surface.CheckHeaders
+		checkDNS := site.Surface.CheckDNS == nil || *site.Surface.CheckDNS
+		res, err := collector.CollectSurface(ctx, collector.SurfaceCheckOptions{
+			Domain:       site.Surface.Domain,
+			URL:          site.Surface.URL,
+			CheckTLS:     checkTLS,
+			CheckHeaders: checkHeaders,
+			CheckDNS:     checkDNS,
+			Timeout:      timeout,
+			StatePath:    agent.SiteStatePath(config, site, "surface-state.json"),
+			NoEvents:     bootstrap,
+		})
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("site %s surface check: %v", site.Slug, err))
+			continue
+		}
+		for _, w := range res.Warnings {
+			warnings = append(warnings, fmt.Sprintf("site %s surface warning: %s", site.Slug, w))
+		}
+		if !bootstrap && len(res.Events) > 0 {
+			labels := agent.SiteEventLabels(site)
+			inputs := make([]agent.EnqueueEventInput, 0, len(res.Events))
+			for _, ev := range res.Events {
+				inputs = append(inputs, agent.EnqueueEventInput{
+					EventTime: ev.EventTime,
+					Type:      ev.Type,
+					Target:    ev.Target,
+					Severity:  ev.Severity,
+					Message:   ev.Message,
+					Labels:    labels,
+					Payload:   ev.Payload,
+				})
+			}
+			if _, _, err := runtime.EnqueueEvents(ctx, agent.EnqueueEventsInput{
+				App:     site.App,
+				Service: site.Service,
+				Source:  "agent.surface",
+				Region:  config.Identity.Region,
+				Labels:  labels,
+				Events:  inputs,
+			}); err != nil {
+				warnings = append(warnings, fmt.Sprintf("site %s surface enqueue: %v", site.Slug, err))
+				continue
+			}
+			queued += len(inputs)
+		}
+		if !bootstrap {
+			_ = touchCollectionState(schedulePath, time.Now().UTC())
+		}
+	}
+	return queued, warnings
 }
 
 func touchCollectionState(path string, timestamp time.Time) error {

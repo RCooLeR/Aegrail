@@ -67,7 +67,19 @@ type ServerSiteConfig struct {
 	Logs         []ServerLogConfig        `yaml:"logs"`
 	Databases    []ServerDatabaseConfig   `yaml:"databases"`
 	BrowserCrawl ServerBrowserCrawlConfig `yaml:"browser_crawl"`
+	Surface      ServerSurfaceConfig      `yaml:"surface"`
 	WordPress    ServerWordPressConfig    `yaml:"wordpress"`
+}
+
+type ServerSurfaceConfig struct {
+	Enabled      bool   `yaml:"enabled"`
+	Domain       string `yaml:"domain"`
+	URL          string `yaml:"url"`
+	CheckTLS     *bool  `yaml:"check_tls"`
+	CheckHeaders *bool  `yaml:"check_headers"`
+	CheckDNS     *bool  `yaml:"check_dns"`
+	Timeout      string `yaml:"timeout"`
+	Schedule     string `yaml:"schedule"`
 }
 
 type ServerFileWatchConfig struct {
@@ -262,6 +274,13 @@ func NormalizeServerConfig(config ServerConfig) ServerConfig {
 		site.BrowserCrawl.TotalBudget = strings.TrimSpace(site.BrowserCrawl.TotalBudget)
 		site.BrowserCrawl.Schedule = strings.TrimSpace(site.BrowserCrawl.Schedule)
 		site.BrowserCrawl.URLs = normalizeStringSlice(site.BrowserCrawl.URLs, false)
+		site.Surface.Domain = strings.TrimSpace(site.Surface.Domain)
+		site.Surface.URL = strings.TrimSpace(site.Surface.URL)
+		site.Surface.Timeout = strings.TrimSpace(site.Surface.Timeout)
+		site.Surface.Schedule = strings.TrimSpace(site.Surface.Schedule)
+		if site.Surface.Enabled && site.Surface.Domain == "" && site.Surface.URL == "" && site.Domain != "" {
+			site.Surface.Domain = site.Domain
+		}
 		for wpIndex := range site.WordPress.NetworkSites {
 			site.WordPress.NetworkSites[wpIndex].Domain = strings.TrimSpace(site.WordPress.NetworkSites[wpIndex].Domain)
 		}
@@ -427,6 +446,22 @@ func ValidateServerConfig(config ServerConfig) error {
 				issues = append(issues, fmt.Sprintf("%s.browser_crawl.urls[%d] must be an absolute http or https URL", prefix, urlIndex))
 			}
 		}
+		if site.Surface.Enabled && site.Surface.Domain == "" && site.Surface.URL == "" {
+			issues = append(issues, prefix+".surface.domain or surface.url (or site.domain) is required when surface.enabled is true")
+		}
+		if site.Surface.URL != "" && !isHTTPURL(site.Surface.URL) {
+			issues = append(issues, prefix+".surface.url must be an absolute http or https URL")
+		}
+		if site.Surface.Timeout != "" {
+			if _, err := time.ParseDuration(site.Surface.Timeout); err != nil {
+				issues = append(issues, prefix+".surface.timeout must be a valid duration")
+			}
+		}
+		if site.Surface.Schedule != "" {
+			if _, err := time.ParseDuration(site.Surface.Schedule); err != nil {
+				issues = append(issues, prefix+".surface.schedule must be a valid duration")
+			}
+		}
 	}
 	if len(issues) > 0 {
 		return ServerConfigValidationError{Issues: issues}
@@ -569,6 +604,26 @@ func (r *Runtime) RunServerConfigScan(ctx context.Context, config ServerConfig, 
 				siteResult.FileBaselined = watchResult.Baselined
 				siteResult.FilesQueued = watchResult.Queued
 				siteResult.Queued += watchResult.Queued
+			}
+			if site.Root != "" {
+				swResult, swErr := r.ScanSoftwareInventory(ctx, SoftwareInventoryOptions{
+					Root:      site.Root,
+					SiteSlug:  site.Slug,
+					SiteKind:  site.Kind,
+					StatePath: siteStatePath(config, site, "software-inventory.json"),
+					NoEvents:  bootstrap,
+					App:       site.App,
+					Service:   site.Service,
+					Region:    config.Identity.Region,
+					Labels:    labels,
+				})
+				if swErr != nil {
+					msg := fmt.Sprintf("site %s software inventory: %v", site.Slug, swErr)
+					siteErrs = append(siteErrs, msg)
+					result.Errors = append(result.Errors, msg)
+				} else {
+					siteResult.Queued += swResult.Queued
+				}
 			}
 		}
 		if len(site.Logs) > 0 {
