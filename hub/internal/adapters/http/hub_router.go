@@ -2922,7 +2922,7 @@ func hubSessionCookie(token string, expiresAt time.Time, r *http.Request, option
 		Value:    token,
 		Path:     "/",
 		Expires:  expiresAt.UTC(),
-		MaxAge:   int(time.Until(expiresAt).Seconds()),
+		MaxAge:   int(expiresAt.Sub(options.Now()).Seconds()),
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 		Secure:   isSecureRequest(r, options),

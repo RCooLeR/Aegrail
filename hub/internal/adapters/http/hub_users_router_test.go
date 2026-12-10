@@ -353,3 +353,27 @@ func TestPublicURLLandingIgnoresRequestHost(t *testing.T) {
 		t.Fatalf("landing = %q", location)
 	}
 }
+
+func TestHubSessionCookieUsesConfiguredClock(t *testing.T) {
+	now := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	request := httptest.NewRequest(http.MethodGet, "https://example.test/", nil)
+	for _, test := range []struct {
+		name      string
+		remaining time.Duration
+		maxAge    int
+	}{
+		{name: "valid", remaining: time.Hour, maxAge: 3600},
+		{name: "expired", remaining: -time.Second, maxAge: -1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			expiresAt := now.Add(test.remaining)
+			cookie := hubSessionCookie("synthetic-session", expiresAt, request, HubOptions{Now: func() time.Time { return now }})
+			if cookie.MaxAge != test.maxAge || !cookie.Expires.Equal(expiresAt) {
+				t.Fatalf("cookie lifetime = (%d, %s), want (%d, %s)", cookie.MaxAge, cookie.Expires, test.maxAge, expiresAt)
+			}
+			if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode {
+				t.Fatalf("cookie security = (HttpOnly %t, Secure %t, SameSite %v)", cookie.HttpOnly, cookie.Secure, cookie.SameSite)
+			}
+		})
+	}
+}

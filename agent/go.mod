@@ -1,6 +1,6 @@
 module github.com/rcooler/aegrail/agent
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/RCooLeR/kit v0.0.0-20261128114219-336f9e3ebeeb
