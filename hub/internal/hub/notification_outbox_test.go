@@ -17,6 +17,7 @@ type memoryNotificationOutboxRecord struct {
 	item          ports.HubFindingNotificationOutboxItem
 	nextAttemptAt time.Time
 	delivered     bool
+	deadLettered  bool
 	leased        bool
 	lastError     string
 }
@@ -106,7 +107,7 @@ func (r *memoryFindingNotificationOutbox) ClaimHubFindingNotifications(_ context
 	items := make([]ports.HubFindingNotificationOutboxItem, 0)
 	for _, id := range ids {
 		record := r.records[id]
-		if record.delivered || record.leased || record.nextAttemptAt.After(now) {
+		if record.delivered || record.deadLettered || record.leased || record.nextAttemptAt.After(now) {
 			continue
 		}
 		if len(findingIDs) > 0 {
@@ -148,6 +149,20 @@ func (r *memoryFindingNotificationOutbox) RetryHubFindingNotification(_ context.
 	record.leased = false
 	record.item.LeaseToken = ""
 	record.nextAttemptAt = nextAttemptAt
+	record.lastError = lastError
+	return nil
+}
+
+func (r *memoryFindingNotificationOutbox) DeadLetterHubFindingNotification(_ context.Context, itemID domain.ID, leaseToken domain.ID, _ time.Time, lastError string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	record := r.records[string(itemID)]
+	if record == nil || !record.leased || record.item.LeaseToken != leaseToken {
+		return ports.ErrHubFindingNotificationLeaseLost
+	}
+	record.deadLettered = true
+	record.leased = false
+	record.item.LeaseToken = ""
 	record.lastError = lastError
 	return nil
 }
@@ -342,5 +357,49 @@ func TestNotificationOutboxRetryDelayIsExponentiallyBounded(t *testing.T) {
 	}
 	if got := notificationOutboxRetryDelay(20, 5*time.Second, time.Minute); got != time.Minute {
 		t.Fatalf("bounded retry delay = %s, want 1m", got)
+	}
+}
+
+func TestFindingNotificationOutboxDeadLettersAfterMaxAttempts(t *testing.T) {
+	repository := newMemoryFindingNotificationOutbox("email")
+	sink := &retryOnceNamedNotificationSink{failuresPending: 10}
+	hub := New(Dependencies{
+		Findings:           repository,
+		Notifications:      sink,
+		NotificationOutbox: repository,
+	})
+	input := []domain.HubFinding{{
+		EnvironmentID: "environment-1",
+		RuleID:        "web-error-rate-spike",
+		RuleVersion:   "v1",
+		DedupeKey:     "dead-letter-case",
+		Severity:      domain.SeverityHigh,
+		Confidence:    domain.ConfidenceHigh,
+		Title:         "Persistent notification failure",
+	}}
+	if _, err := hub.saveHubFindingsObserved(context.Background(), input, "correlation"); err != nil {
+		t.Fatalf("saveHubFindingsObserved: %v", err)
+	}
+	repository.forceDue()
+	res, err := hub.DeliverPendingHubFindingNotifications(context.Background(), NotificationOutboxDeliveryOptions{
+		MaxBatches:  1,
+		MaxAttempts: 2,
+	})
+	if err != nil {
+		t.Fatalf("DeliverPendingHubFindingNotifications: %v", err)
+	}
+	if res.DeadLettered != 1 || res.Retried != 0 || res.Delivered != 0 {
+		t.Fatalf("result = %+v, want DeadLettered=1 on second failure", res)
+	}
+	repository.forceDue()
+	res2, err := hub.DeliverPendingHubFindingNotifications(context.Background(), NotificationOutboxDeliveryOptions{
+		MaxBatches:  1,
+		MaxAttempts: 2,
+	})
+	if err != nil {
+		t.Fatalf("second DeliverPendingHubFindingNotifications: %v", err)
+	}
+	if res2.Claimed != 0 {
+		t.Fatalf("dead-lettered item should not be claimed again: %+v", res2)
 	}
 }

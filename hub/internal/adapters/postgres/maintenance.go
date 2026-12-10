@@ -42,6 +42,15 @@ func (r *HubMaintenanceRepository) PruneHubData(ctx context.Context, options dom
 		if err != nil {
 			return result, err
 		}
+		if _, err = r.pruneNotificationOutbox(ctx, cutoff, batchSize); err != nil {
+			return result, err
+		}
+	}
+	if _, err = r.pruneExpiredIPIntel(ctx, now.Add(-7*24*time.Hour), batchSize); err != nil {
+		return result, err
+	}
+	if _, err = r.pruneExpiredUserSessions(ctx, now, batchSize); err != nil {
+		return result, err
 	}
 	if options.ResolvedFindingRetention >= minimumResolvedFindingRetention {
 		cutoff := now.Add(-options.ResolvedFindingRetention)
@@ -170,6 +179,49 @@ func (r *HubMaintenanceRepository) pruneAuthEvents(ctx context.Context, cutoff t
 	return r.deleteInBatches(ctx, query, cutoff, batchSize)
 }
 
+func (r *HubMaintenanceRepository) pruneNotificationOutbox(ctx context.Context, cutoff time.Time, batchSize int) (int, error) {
+	const query = `
+		DELETE FROM hub_finding_notification_outbox
+		WHERE id IN (
+			SELECT id
+			FROM hub_finding_notification_outbox
+			WHERE (delivered_at IS NOT NULL AND delivered_at < $1)
+				OR (dead_lettered_at IS NOT NULL AND dead_lettered_at < $1)
+			ORDER BY updated_at ASC
+			LIMIT $2
+		)
+	`
+	return r.deleteInBatches(ctx, query, cutoff, batchSize)
+}
+
+func (r *HubMaintenanceRepository) pruneExpiredIPIntel(ctx context.Context, cutoff time.Time, batchSize int) (int, error) {
+	const query = `
+		DELETE FROM hub_ip_intel
+		WHERE (organization_id, ip) IN (
+			SELECT organization_id, ip
+			FROM hub_ip_intel
+			WHERE expires_at < $1
+			ORDER BY expires_at ASC
+			LIMIT $2
+		)
+	`
+	return r.deleteInBatches(ctx, query, cutoff, batchSize)
+}
+
+func (r *HubMaintenanceRepository) pruneExpiredUserSessions(ctx context.Context, cutoff time.Time, batchSize int) (int, error) {
+	const query = `
+		DELETE FROM hub_user_sessions
+		WHERE id IN (
+			SELECT id
+			FROM hub_user_sessions
+			WHERE expires_at < $1
+			ORDER BY expires_at ASC
+			LIMIT $2
+		)
+	`
+	return r.deleteInBatches(ctx, query, cutoff, batchSize)
+}
+
 func (r *HubMaintenanceRepository) deleteInBatches(ctx context.Context, query string, cutoff time.Time, batchSize int) (int, error) {
 	total := 0
 	for {
@@ -207,7 +259,10 @@ func (r *HubMaintenanceRepository) GetHubSystemStatus(ctx context.Context) (doma
 	rows, err := r.pool.Query(ctx, query, []string{
 		"hub_ingest_events",
 		"hub_ingest_batches",
+		"hub_access_requests",
+		"hub_ip_intel",
 		"hub_findings",
+		"hub_finding_notification_outbox",
 		"hub_model_analysis_reports",
 		"hub_auth_events",
 		"hub_user_sessions",

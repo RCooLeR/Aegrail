@@ -57,6 +57,12 @@ type HubFindingNotificationOutboxRepository interface {
 	RetryHubFindingNotification(ctx context.Context, itemID domain.ID, leaseToken domain.ID, nextAttemptAt time.Time, lastError string) error
 }
 
+// HubFindingNotificationOutboxDeadLetterer optionally marks permanently failing
+// outbox items as dead-lettered once they exhaust their retry budget.
+type HubFindingNotificationOutboxDeadLetterer interface {
+	DeadLetterHubFindingNotification(ctx context.Context, itemID domain.ID, leaseToken domain.ID, deadLetteredAt time.Time, lastError string) error
+}
+
 var ErrHubFindingNotificationLeaseLost = errors.New("hub finding notification outbox lease was lost")
 
 type PushSubscriptionRepository interface {

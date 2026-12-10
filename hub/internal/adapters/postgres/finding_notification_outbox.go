@@ -147,6 +147,7 @@ func (r *HubFindingRepository) ClaimHubFindingNotifications(ctx context.Context,
 			SELECT id
 			FROM hub_finding_notification_outbox
 			WHERE delivered_at IS NULL
+				AND dead_lettered_at IS NULL
 				AND next_attempt_at <= $1
 				AND (leased_until IS NULL OR leased_until <= $1)
 				AND (cardinality($4::uuid[]) = 0 OR finding_id = ANY($4::uuid[]))
@@ -215,6 +216,7 @@ func (r *HubFindingRepository) CompleteHubFindingNotification(ctx context.Contex
 		WHERE id = $1
 			AND lease_token = $2
 			AND delivered_at IS NULL
+			AND dead_lettered_at IS NULL
 	`, itemID, leaseToken, deliveredAt.UTC())
 	if err != nil {
 		return err
@@ -243,7 +245,37 @@ func (r *HubFindingRepository) RetryHubFindingNotification(ctx context.Context, 
 		WHERE id = $1
 			AND lease_token = $2
 			AND delivered_at IS NULL
+			AND dead_lettered_at IS NULL
 	`, itemID, leaseToken, nextAttemptAt.UTC(), lastError)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ports.ErrHubFindingNotificationLeaseLost
+	}
+	return nil
+}
+
+func (r *HubFindingRepository) DeadLetterHubFindingNotification(ctx context.Context, itemID domain.ID, leaseToken domain.ID, deadLetteredAt time.Time, lastError string) error {
+	if deadLetteredAt.IsZero() {
+		deadLetteredAt = time.Now().UTC()
+	}
+	lastError = strings.TrimSpace(lastError)
+	if len(lastError) > findingNotificationErrorMaxLength {
+		lastError = strings.TrimSpace(lastError[:findingNotificationErrorMaxLength])
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE hub_finding_notification_outbox
+		SET dead_lettered_at = $3,
+			leased_until = NULL,
+			lease_token = NULL,
+			last_error = $4,
+			updated_at = $3
+		WHERE id = $1
+			AND lease_token = $2
+			AND delivered_at IS NULL
+			AND dead_lettered_at IS NULL
+	`, itemID, leaseToken, deadLetteredAt.UTC(), lastError)
 	if err != nil {
 		return err
 	}

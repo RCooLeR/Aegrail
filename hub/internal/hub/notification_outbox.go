@@ -20,6 +20,7 @@ const (
 	defaultNotificationOutboxAttemptTimeout = 30 * time.Second
 	defaultNotificationOutboxRetryMin       = 5 * time.Second
 	defaultNotificationOutboxRetryMax       = 15 * time.Minute
+	defaultNotificationOutboxMaxAttempts    = 20
 	notificationOutboxFinalizeTimeout       = 5 * time.Second
 )
 
@@ -27,6 +28,7 @@ type NotificationOutboxWorkerOptions struct {
 	Interval       time.Duration
 	BatchSize      int
 	MaxBatches     int
+	MaxAttempts    int
 	LeaseDuration  time.Duration
 	AttemptTimeout time.Duration
 	RetryMin       time.Duration
@@ -37,6 +39,7 @@ type NotificationOutboxWorkerOptions struct {
 type NotificationOutboxDeliveryOptions struct {
 	BatchSize      int
 	MaxBatches     int
+	MaxAttempts    int
 	LeaseDuration  time.Duration
 	AttemptTimeout time.Duration
 	RetryMin       time.Duration
@@ -46,9 +49,10 @@ type NotificationOutboxDeliveryOptions struct {
 }
 
 type NotificationOutboxDeliveryResult struct {
-	Claimed   int
-	Delivered int
-	Retried   int
+	Claimed      int
+	Delivered    int
+	Retried      int
+	DeadLettered int
 }
 
 func (h *Hub) StartNotificationOutboxWorker(ctx context.Context, options NotificationOutboxWorkerOptions) bool {
@@ -68,6 +72,7 @@ func (h *Hub) StartNotificationOutboxWorker(ctx context.Context, options Notific
 			_, err := h.DeliverPendingHubFindingNotifications(ctx, NotificationOutboxDeliveryOptions{
 				BatchSize:      options.BatchSize,
 				MaxBatches:     options.MaxBatches,
+				MaxAttempts:    options.MaxAttempts,
 				LeaseDuration:  options.LeaseDuration,
 				AttemptTimeout: options.AttemptTimeout,
 				RetryMin:       options.RetryMin,
@@ -125,6 +130,7 @@ func (h *Hub) DeliverPendingHubFindingNotifications(ctx context.Context, options
 		batchResult := h.deliverHubFindingNotificationBatch(ctx, items, options)
 		result.Delivered += batchResult.Delivered
 		result.Retried += batchResult.Retried
+		result.DeadLettered += batchResult.DeadLettered
 		if len(items) < options.BatchSize {
 			break
 		}
@@ -141,6 +147,9 @@ func normalizeNotificationOutboxDeliveryOptions(options NotificationOutboxDelive
 	}
 	if options.MaxBatches <= 0 {
 		options.MaxBatches = defaultNotificationOutboxMaxBatches
+	}
+	if options.MaxAttempts <= 0 {
+		options.MaxAttempts = defaultNotificationOutboxMaxAttempts
 	}
 	if options.LeaseDuration <= 0 {
 		options.LeaseDuration = defaultNotificationOutboxLeaseDuration
@@ -165,8 +174,9 @@ func normalizeNotificationOutboxDeliveryOptions(options NotificationOutboxDelive
 
 func (h *Hub) deliverHubFindingNotificationBatch(ctx context.Context, items []ports.HubFindingNotificationOutboxItem, options NotificationOutboxDeliveryOptions) NotificationOutboxDeliveryResult {
 	type deliveryResult struct {
-		delivered bool
-		retried   bool
+		delivered    bool
+		retried      bool
+		deadLettered bool
 	}
 	results := make(chan deliveryResult, len(items))
 	slots := make(chan struct{}, notificationDeliveryConcurrency)
@@ -175,8 +185,8 @@ func (h *Hub) deliverHubFindingNotificationBatch(ctx context.Context, items []po
 		slots <- struct{}{}
 		wait.Go(func() {
 			defer func() { <-slots }()
-			delivered, retried := h.deliverHubFindingNotificationItem(ctx, item, options)
-			results <- deliveryResult{delivered: delivered, retried: retried}
+			delivered, retried, deadLettered := h.deliverHubFindingNotificationItem(ctx, item, options)
+			results <- deliveryResult{delivered: delivered, retried: retried, deadLettered: deadLettered}
 		})
 	}
 	wait.Wait()
@@ -189,11 +199,14 @@ func (h *Hub) deliverHubFindingNotificationBatch(ctx context.Context, items []po
 		if item.retried {
 			result.Retried++
 		}
+		if item.deadLettered {
+			result.DeadLettered++
+		}
 	}
 	return result
 }
 
-func (h *Hub) deliverHubFindingNotificationItem(ctx context.Context, item ports.HubFindingNotificationOutboxItem, options NotificationOutboxDeliveryOptions) (bool, bool) {
+func (h *Hub) deliverHubFindingNotificationItem(ctx context.Context, item ports.HubFindingNotificationOutboxItem, options NotificationOutboxDeliveryOptions) (bool, bool, bool) {
 	attemptCtx, cancel := context.WithTimeout(ctx, options.AttemptTimeout)
 	err := h.notifyHubFindingTransport(attemptCtx, item.Transport, item.Notification)
 	cancel()
@@ -204,9 +217,26 @@ func (h *Hub) deliverHubFindingNotificationItem(ctx context.Context, item ports.
 	if err == nil {
 		if completeErr := h.notificationOutbox.CompleteHubFindingNotification(finalizeCtx, item.ID, item.LeaseToken, finishedAt); completeErr != nil {
 			h.reportNotificationError(fmt.Errorf("mark %s notification %s delivered: %w", item.Transport, item.ID, completeErr))
-			return false, false
+			return false, false, false
 		}
-		return true, false
+		return true, false, false
+	}
+
+	if options.MaxAttempts > 0 && item.AttemptCount >= options.MaxAttempts {
+		if deadLetterer, ok := h.notificationOutbox.(ports.HubFindingNotificationOutboxDeadLetterer); ok {
+			if deadErr := deadLetterer.DeadLetterHubFindingNotification(
+				finalizeCtx,
+				item.ID,
+				item.LeaseToken,
+				finishedAt,
+				compactNotificationError(err.Error()),
+			); deadErr != nil {
+				h.reportNotificationError(fmt.Errorf("%s notification %s exhausted retries: %v; persist dead letter: %w", item.Transport, item.ID, err, deadErr))
+				return false, false, false
+			}
+			h.reportNotificationError(fmt.Errorf("%s notification %s dead-lettered after %d attempts: %w", item.Transport, item.ID, item.AttemptCount, err))
+			return false, false, true
+		}
 	}
 
 	nextAttemptAt := finishedAt.Add(notificationOutboxRetryDelay(item.AttemptCount, options.RetryMin, options.RetryMax))
@@ -219,10 +249,10 @@ func (h *Hub) deliverHubFindingNotificationItem(ctx context.Context, item ports.
 	)
 	if retryErr != nil {
 		h.reportNotificationError(fmt.Errorf("%s notification %s failed: %v; persist retry: %w", item.Transport, item.ID, err, retryErr))
-		return false, false
+		return false, false, false
 	}
 	h.reportNotificationError(fmt.Errorf("%s notification %s failed; retry at %s: %w", item.Transport, item.ID, nextAttemptAt.Format(time.RFC3339), err))
-	return false, true
+	return false, true, false
 }
 
 func (h *Hub) notifyHubFindingTransport(ctx context.Context, transport string, notification ports.HubFindingNotification) error {
