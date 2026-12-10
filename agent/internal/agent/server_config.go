@@ -136,6 +136,7 @@ type ServerRunResult struct {
 	Sent    int
 	Failed  int
 	Pending int
+	Errors  []string
 }
 
 type ServerRunSiteResult struct {
@@ -150,6 +151,7 @@ type ServerRunSiteResult struct {
 	FileBaselined bool
 	LogBaselined  bool
 	StateDir      string
+	Error         string
 }
 
 func LoadServerConfig(path string) (ServerConfig, error) {
@@ -486,6 +488,32 @@ func ResolveServerConfigNodeSecret(config ServerConfig) string {
 }
 
 func (r *Runtime) RunServerConfigOnce(ctx context.Context, config ServerConfig, sendLimit int, bootstrap bool) (ServerRunResult, error) {
+	result, err := r.RunServerConfigScan(ctx, config, bootstrap)
+	if err != nil {
+		return ServerRunResult{}, err
+	}
+	if bootstrap {
+		status, err := r.Status(ctx)
+		if err != nil {
+			return result, err
+		}
+		result.Pending = status.Pending
+	} else {
+		sendResult, err := r.SendQueuedAll(ctx, sendLimit, DefaultSendDrainBudget)
+		if err != nil {
+			return result, err
+		}
+		result.Sent = sendResult.Sent
+		result.Failed = sendResult.Failed
+		result.Pending = sendResult.PendingAfter
+	}
+	return result, nil
+}
+
+// RunServerConfigScan runs file and log scans for every configured site without
+// draining the queue. Per-site scan errors are recorded on the site result so
+// one broken site does not block remaining sites on the host.
+func (r *Runtime) RunServerConfigScan(ctx context.Context, config ServerConfig, bootstrap bool) (ServerRunResult, error) {
 	config = NormalizeServerConfig(config)
 	if err := ValidateServerConfig(config); err != nil {
 		return ServerRunResult{}, err
@@ -518,6 +546,7 @@ func (r *Runtime) RunServerConfigOnce(ctx context.Context, config ServerConfig, 
 			StateDir: siteStateDir(config, site),
 		}
 		labels := siteEventLabels(site)
+		var siteErrs []string
 		if siteFilesEnabled(site) && (len(site.Files.Profiles) > 0 || len(site.Files.ExtraPaths) > 0) {
 			watchResult, err := r.ScanWatchedPaths(ctx, WatchOptions{
 				Paths:     site.Files.ExtraPaths,
@@ -532,12 +561,15 @@ func (r *Runtime) RunServerConfigOnce(ctx context.Context, config ServerConfig, 
 				Labels:    labels,
 			})
 			if err != nil {
-				return ServerRunResult{}, fmt.Errorf("site %s file watch: %w", site.Slug, err)
+				msg := fmt.Sprintf("site %s file watch: %v", site.Slug, err)
+				siteErrs = append(siteErrs, msg)
+				result.Errors = append(result.Errors, msg)
+			} else {
+				siteResult.FilesWatched = watchResult.WatchedFiles
+				siteResult.FileBaselined = watchResult.Baselined
+				siteResult.FilesQueued = watchResult.Queued
+				siteResult.Queued += watchResult.Queued
 			}
-			siteResult.FilesWatched = watchResult.WatchedFiles
-			siteResult.FileBaselined = watchResult.Baselined
-			siteResult.FilesQueued = watchResult.Queued
-			siteResult.Queued += watchResult.Queued
 		}
 		if len(site.Logs) > 0 {
 			logPaths := make([]string, 0, len(site.Logs))
@@ -554,31 +586,21 @@ func (r *Runtime) RunServerConfigOnce(ctx context.Context, config ServerConfig, 
 				Labels:    labels,
 			})
 			if err != nil {
-				return ServerRunResult{}, fmt.Errorf("site %s log watch: %w", site.Slug, err)
+				msg := fmt.Sprintf("site %s log watch: %v", site.Slug, err)
+				siteErrs = append(siteErrs, msg)
+				result.Errors = append(result.Errors, msg)
+			} else {
+				siteResult.LogsWatched = logResult.WatchedLogs
+				siteResult.LogBaselined = logResult.Baselined
+				siteResult.LogsQueued = logResult.Queued
+				siteResult.Queued += logResult.Queued
 			}
-			siteResult.LogsWatched = logResult.WatchedLogs
-			siteResult.LogBaselined = logResult.Baselined
-			siteResult.LogsQueued = logResult.Queued
-			siteResult.Queued += logResult.Queued
+		}
+		if len(siteErrs) > 0 {
+			siteResult.Error = strings.Join(siteErrs, "; ")
 		}
 		result.Queued += siteResult.Queued
 		result.Sites = append(result.Sites, siteResult)
-	}
-
-	if bootstrap {
-		status, err := r.Status(ctx)
-		if err != nil {
-			return result, err
-		}
-		result.Pending = status.Pending
-	} else {
-		sendResult, err := r.SendQueuedAll(ctx, sendLimit, DefaultSendDrainBudget)
-		if err != nil {
-			return result, err
-		}
-		result.Sent = sendResult.Sent
-		result.Failed = sendResult.Failed
-		result.Pending = sendResult.PendingAfter
 	}
 	return result, nil
 }

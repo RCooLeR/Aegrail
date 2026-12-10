@@ -145,6 +145,24 @@ type DiscardPendingResult struct {
 	Errors        []string
 }
 
+type FailedBatchInfo struct {
+	File      string
+	BatchID   string
+	AgentID   string
+	Events    int
+	QueuedAt  time.Time
+	SizeBytes int64
+	ParseErr  string
+}
+
+type RetryFailedResult struct {
+	FailedBefore int
+	Requeued     int
+	FailedAfter  int
+	PendingAfter int
+	Errors       []string
+}
+
 func NewRuntime(config Config) *Runtime {
 	if config.Identity != nil && strings.TrimSpace(config.Identity.QueueDir) != "" {
 		config.QueueDir = config.Identity.QueueDir
@@ -474,7 +492,9 @@ func (r *Runtime) SendQueued(ctx context.Context, limit int) (SendResult, error)
 				continue
 			}
 			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", filepath.Base(path), err))
-			continue
+			// Stop draining on transient Hub/transport failure instead of sending
+			// the rest of the backlog into the same outage.
+			break
 		}
 		if err := r.archiveOrDeleteSentBatch(path, sentDir); err != nil {
 			result.Failed++
@@ -620,6 +640,80 @@ func (r *Runtime) DiscardPending(ctx context.Context, limit int) (DiscardPending
 		return result, err
 	}
 	result.PendingAfter = status.Pending
+	return result, nil
+}
+
+func (r *Runtime) InspectFailed(ctx context.Context, limit int) ([]FailedBatchInfo, error) {
+	queueDir := r.Config.QueueDir
+	if identity, err := r.LoadIdentity(ctx); err == nil && strings.TrimSpace(identity.QueueDir) != "" {
+		queueDir = identity.QueueDir
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	failedDir := filepath.Join(queueDir, "failed")
+	files, err := queueFiles(failedDir)
+	if err != nil {
+		return nil, err
+	}
+	if limit > 0 && limit < len(files) {
+		files = files[:limit]
+	}
+	items := make([]FailedBatchInfo, 0, len(files))
+	for _, path := range files {
+		info := FailedBatchInfo{File: filepath.Base(path)}
+		if stat, statErr := os.Stat(path); statErr == nil {
+			info.SizeBytes = stat.Size()
+		}
+		content, readErr := os.ReadFile(path)
+		if readErr != nil {
+			info.ParseErr = readErr.Error()
+			items = append(items, info)
+			continue
+		}
+		var batch QueuedBatch
+		if unmarshalErr := json.Unmarshal(content, &batch); unmarshalErr != nil {
+			info.ParseErr = unmarshalErr.Error()
+		} else {
+			info.BatchID = batch.BatchID
+			info.AgentID = batch.AgentID
+			info.Events = len(batch.Events)
+			info.QueuedAt = batch.QueuedAt
+		}
+		items = append(items, info)
+	}
+	return items, nil
+}
+
+func (r *Runtime) RetryFailed(ctx context.Context, limit int) (RetryFailedResult, error) {
+	queueDir := r.Config.QueueDir
+	if identity, err := r.LoadIdentity(ctx); err == nil && strings.TrimSpace(identity.QueueDir) != "" {
+		queueDir = identity.QueueDir
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return RetryFailedResult{}, err
+	}
+	if err := ensureQueueDirs(queueDir); err != nil {
+		return RetryFailedResult{}, err
+	}
+	failedDir := filepath.Join(queueDir, "failed")
+	pendingDir := filepath.Join(queueDir, "pending")
+	files, err := queueFiles(failedDir)
+	if err != nil {
+		return RetryFailedResult{}, err
+	}
+	result := RetryFailedResult{FailedBefore: len(files)}
+	if limit > 0 && limit < len(files) {
+		files = files[:limit]
+	}
+	for _, path := range files {
+		destination := filepath.Join(pendingDir, filepath.Base(path))
+		if err := os.Rename(path, uniquePath(destination)); err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", filepath.Base(path), err))
+			continue
+		}
+		result.Requeued++
+	}
+	result.FailedAfter = countQueueFiles(failedDir)
+	result.PendingAfter = countQueueFiles(pendingDir)
 	return result, nil
 }
 

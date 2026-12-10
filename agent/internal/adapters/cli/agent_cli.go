@@ -91,6 +91,62 @@ func agentStatusCommand() *urfavecli.Command {
 	}
 }
 
+func agentQueueCommand() *urfavecli.Command {
+	return &urfavecli.Command{
+		Name:  "queue",
+		Usage: "inspect and recover quarantined Agent queue batches",
+		Commands: []*urfavecli.Command{
+			{
+				Name:  "inspect-failed",
+				Usage: "list batches quarantined in the failed queue directory",
+				Flags: append(agentConfigFlags(),
+					&urfavecli.IntFlag{Name: "limit", Value: 50, Usage: "maximum failed batches to list"},
+				),
+				Action: func(ctx context.Context, c *urfavecli.Command) error {
+					runtime := newAgentStatusRuntime(c)
+					items, err := runtime.InspectFailed(ctx, c.Int("limit"))
+					if err != nil {
+						return err
+					}
+					if len(items) == 0 {
+						fmt.Fprintln(c.Root().Writer, "No failed batches found.")
+						return nil
+					}
+					writer := tabwriter.NewWriter(c.Root().Writer, 0, 0, 2, ' ', 0)
+					fmt.Fprintln(writer, "FILE\tBATCH_ID\tAGENT_ID\tEVENTS\tBYTES\tQUEUED_AT\tERROR")
+					for _, item := range items {
+						queuedAt := ""
+						if !item.QueuedAt.IsZero() {
+							queuedAt = item.QueuedAt.UTC().Format(time.RFC3339)
+						}
+						fmt.Fprintf(writer, "%s\t%s\t%s\t%d\t%d\t%s\t%s\n", item.File, item.BatchID, item.AgentID, item.Events, item.SizeBytes, queuedAt, item.ParseErr)
+					}
+					return writer.Flush()
+				},
+			},
+			{
+				Name:  "retry-failed",
+				Usage: "move quarantined failed batches back into the pending queue",
+				Flags: append(agentConfigFlags(),
+					&urfavecli.IntFlag{Name: "limit", Value: 0, Usage: "maximum failed batches to requeue (0 = all)"},
+				),
+				Action: func(ctx context.Context, c *urfavecli.Command) error {
+					runtime := newAgentStatusRuntime(c)
+					result, err := runtime.RetryFailed(ctx, c.Int("limit"))
+					if err != nil {
+						return err
+					}
+					fmt.Fprintf(c.Root().Writer, "Requeued %d of %d failed batch(es); failed %d; pending %d\n", result.Requeued, result.FailedBefore, result.FailedAfter, result.PendingAfter)
+					for _, item := range result.Errors {
+						fmt.Fprintf(c.Root().ErrWriter, "%s\n", item)
+					}
+					return nil
+				},
+			},
+		},
+	}
+}
+
 func agentConfigCommand() *urfavecli.Command {
 	return &urfavecli.Command{
 		Name:  "config",
@@ -208,9 +264,12 @@ func agentRunCommand() *urfavecli.Command {
 				if c.Bool("discard-pending") && !bootstrap {
 					return fmt.Errorf("--discard-pending can only be used with --bootstrap")
 				}
-				result, err := runtime.RunServerConfigOnce(ctx, config, sendLimit, bootstrap)
+				result, err := runtime.RunServerConfigScan(ctx, config, bootstrap)
 				if err != nil {
 					return err
+				}
+				for _, siteErr := range result.Errors {
+					fmt.Fprintf(c.Root().ErrWriter, "%s\n", siteErr)
 				}
 				databaseResult, err := runConfiguredDatabaseCollectorsWithRuntime(ctx, runtime, databaseCollectorRuntime, config, bootstrap)
 				if err != nil {
@@ -317,6 +376,9 @@ func agentRunCommand() *urfavecli.Command {
 					config = nextConfig
 					if nextInterval, err := config.RuntimeInterval(); err == nil && c.Duration("interval") <= 0 {
 						interval = nextInterval
+					}
+					if c.Int("send-limit") == 0 {
+						sendLimit = config.Hub.SendLimit
 					}
 				}
 			}

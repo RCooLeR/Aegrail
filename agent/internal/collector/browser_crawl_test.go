@@ -132,3 +132,35 @@ func TestCrawlBrowserPagesRecordsBadURLWarning(t *testing.T) {
 		t.Fatalf("result = %#v, want warning for bad URL", result)
 	}
 }
+
+func TestCrawlBrowserPagesBlocksCrossHostRedirectWhenSameHostOnly(t *testing.T) {
+	otherHost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><head><title>Other</title><script src="/evil.js"></script></head></html>`))
+	}))
+	defer otherHost.Close()
+
+	// Replace 127.0.0.1 with localhost so hostnames differ while still loopback.
+	redirectTarget := strings.Replace(otherHost.URL, "127.0.0.1", "localhost", 1) + "/"
+	seed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget, http.StatusFound)
+	}))
+	defer seed.Close()
+
+	runtime := NewRuntime(Config{Name: "test"})
+	result, err := runtime.CrawlBrowserPages(context.Background(), BrowserCrawlInput{
+		URLs:               []string{seed.URL + "/"},
+		SameHostOnly:       true,
+		FallbackUserAgents: []string{"AegrailTest/1.0"},
+		Timeout:            5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("CrawlBrowserPages returned error: %v", err)
+	}
+	if len(result.Pages) != 1 || len(result.Pages[0].Scripts) != 0 || len(result.Pages[0].Warnings) == 0 {
+		t.Fatalf("result = %#v, want cross-host redirect blocked with warning", result.Pages)
+	}
+	if !strings.Contains(strings.Join(result.Pages[0].Warnings, " "), "outside seed host set") {
+		t.Fatalf("warnings = %#v, want outside seed host set", result.Pages[0].Warnings)
+	}
+}

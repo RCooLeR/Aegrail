@@ -24,6 +24,7 @@ const maxWatchedHashBytes = 64 << 20
 const maxKnownPHPGuardBytes = 64 << 10
 const watchLockStaleAfter = 5 * time.Minute
 const watchFullHashEvery = time.Hour
+const maxWatchEventsPerBatch = 100
 
 type WatchOptions struct {
 	Paths     []string
@@ -122,15 +123,12 @@ func (r *Runtime) ScanWatchedPaths(ctx context.Context, options WatchOptions) (W
 				Files:          current,
 			})
 		}
-		for _, event := range events {
-			event.App = options.App
-			event.Service = options.Service
-			event.Region = options.Region
-			event.Labels = mergeStringMaps(event.Labels, options.Labels)
-			if _, _, err := r.EnqueueEvent(ctx, event); err != nil {
+		if len(events) > 0 {
+			queued, err := r.enqueueWatchEventBatches(ctx, events, options)
+			if err != nil {
 				return WatchResult{}, err
 			}
-			result.Queued++
+			result.Queued += queued
 		}
 		if len(events) == 0 {
 			heartbeat := fileScanCompletedEvent(len(current), false)
@@ -166,6 +164,36 @@ func (r *Runtime) ScanWatchedPaths(ctx context.Context, options WatchOptions) (W
 		return WatchResult{}, err
 	}
 	return result, nil
+}
+
+func (r *Runtime) enqueueWatchEventBatches(ctx context.Context, events []EnqueueEventInput, options WatchOptions) (int, error) {
+	queued := 0
+	for start := 0; start < len(events); start += maxWatchEventsPerBatch {
+		end := min(start+maxWatchEventsPerBatch, len(events))
+		chunk := make([]EnqueueEventInput, 0, end-start)
+		hasher := sha256.New()
+		for _, event := range events[start:end] {
+			event.App = options.App
+			event.Service = options.Service
+			event.Region = options.Region
+			event.Labels = mergeStringMaps(event.Labels, options.Labels)
+			fmt.Fprintf(hasher, "%s\n%s\n%s\n", event.Type, event.Target, event.EventTime.UTC().Format(time.RFC3339Nano))
+			chunk = append(chunk, event)
+		}
+		batchID := "file-" + hex.EncodeToString(hasher.Sum(nil))[:24]
+		if _, _, err := r.EnqueueEvents(ctx, EnqueueEventsInput{
+			BatchID: batchID,
+			App:     options.App,
+			Service: options.Service,
+			Region:  options.Region,
+			Labels:  options.Labels,
+			Events:  chunk,
+		}); err != nil {
+			return queued, err
+		}
+		queued += len(chunk)
+	}
+	return queued, nil
 }
 
 func shouldForceFullWatchHash(previous watchState, hadState bool, now time.Time) (bool, error) {

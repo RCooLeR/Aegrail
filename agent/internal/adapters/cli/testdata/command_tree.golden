@@ -23,6 +23,15 @@ agent config validate
 agent status
   --config type=string default=".aegrail/agent.json"
   --queue-dir type=string default=".aegrail/queue"
+agent queue
+agent queue inspect-failed
+  --config type=string default=".aegrail/agent.json"
+  --queue-dir type=string default=".aegrail/queue"
+  --limit type=int default=50
+agent queue retry-failed
+  --config type=string default=".aegrail/agent.json"
+  --queue-dir type=string default=".aegrail/queue"
+  --limit type=int default=0
 agent enqueue
 agent enqueue event
   --config type=string default=".aegrail/agent.json"

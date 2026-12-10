@@ -1789,3 +1789,125 @@ func TestResolveWatchPathsReturnsFrontendProfilePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestSendQueuedStopsOnTransientErrorAndRetriesFailedQueue(t *testing.T) {
+	root := t.TempDir()
+	_, hubPublic, err := wire.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair hub: %v", err)
+	}
+	nodePrivate, _, err := wire.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair node: %v", err)
+	}
+	requests := 0
+	statusCode := http.StatusServiceUnavailable
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(statusCode)
+	}))
+	defer server.Close()
+
+	runtime := NewRuntime(Config{
+		ConfigPath: filepath.Join(root, "agent.json"),
+		QueueDir:   filepath.Join(root, "queue"),
+	})
+	if _, err := runtime.Install(context.Background(), Identity{
+		HubURL:       server.URL,
+		HubPublicKey: hubPublic,
+		NodeSecret:   nodePrivate,
+		QueueDir:     filepath.Join(root, "queue"),
+		Org:          "acme",
+		Project:      "site",
+		Environment:  "production",
+		Host:         "web-01",
+		AgentID:      "agt_web_01",
+	}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	for i := range 3 {
+		if _, _, err := runtime.EnqueueEvent(context.Background(), EnqueueEventInput{
+			BatchID: fmt.Sprintf("b-%d", i+1),
+			Type:    "test.event",
+		}); err != nil {
+			t.Fatalf("EnqueueEvent %d: %v", i, err)
+		}
+	}
+
+	// Transient 503 stops draining after the first failure instead of hitting all 3 batches.
+	sendRes, err := runtime.SendQueued(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("SendQueued 503: %v", err)
+	}
+	if requests != 1 || sendRes.Failed != 1 || sendRes.PendingAfter != 3 {
+		t.Fatalf("requests=%d sendRes=%+v, want 1 request and 3 still pending", requests, sendRes)
+	}
+
+	// Permanent 400 quarantines batches, then InspectFailed + RetryFailed recovers them.
+	statusCode = http.StatusBadRequest
+	sendRes, err = runtime.SendQueued(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("SendQueued 400: %v", err)
+	}
+	if sendRes.Failed != 3 || sendRes.PendingAfter != 0 {
+		t.Fatalf("400 sendRes=%+v, want 3 quarantined", sendRes)
+	}
+	failed, err := runtime.InspectFailed(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("InspectFailed: %v", err)
+	}
+	if len(failed) != 3 || failed[0].AgentID != "agt_web_01" {
+		t.Fatalf("InspectFailed = %+v, want 3 failed batches", failed)
+	}
+	retried, err := runtime.RetryFailed(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("RetryFailed: %v", err)
+	}
+	if retried.Requeued != 3 || retried.FailedAfter != 0 || retried.PendingAfter != 3 {
+		t.Fatalf("RetryFailed = %+v, want 3 requeued", retried)
+	}
+}
+
+func TestScanWatchedPathsBatchesMultipleFileChanges(t *testing.T) {
+	root := t.TempDir()
+	appRoot := filepath.Join(root, "site")
+	uploadsDir := filepath.Join(appRoot, "wp-content", "uploads")
+	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	runtime := NewRuntime(Config{
+		ConfigPath: filepath.Join(root, "agent.json"),
+		QueueDir:   filepath.Join(root, "queue"),
+	})
+	runtime.now = func() time.Time { return time.Date(2026, 5, 12, 8, 0, 0, 0, time.UTC) }
+	if _, err := runtime.Install(context.Background(), Identity{
+		HubURL: "http://127.0.0.1:8787", QueueDir: filepath.Join(root, "queue"),
+		Org: "acme", Project: "site", Environment: "production", App: "main-web", Service: "frontend",
+		Host: "web-01", AgentID: "agt_web_01",
+	}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if _, err := runtime.ScanWatchedPaths(context.Background(), WatchOptions{Root: appRoot, Profiles: []string{"wordpress"}}); err != nil {
+		t.Fatalf("baseline ScanWatchedPaths: %v", err)
+	}
+	for i := range 5 {
+		if err := os.WriteFile(filepath.Join(uploadsDir, fmt.Sprintf("f-%d.php", i)), []byte("<?php"), 0o600); err != nil {
+			t.Fatalf("WriteFile %d: %v", i, err)
+		}
+	}
+	runtime.now = func() time.Time { return time.Date(2026, 5, 12, 8, 1, 0, 0, time.UTC) }
+	res, err := runtime.ScanWatchedPaths(context.Background(), WatchOptions{Root: appRoot, Profiles: []string{"wordpress"}})
+	if err != nil {
+		t.Fatalf("second ScanWatchedPaths: %v", err)
+	}
+	if res.Queued != 5 {
+		t.Fatalf("Queued = %d, want 5 events", res.Queued)
+	}
+	files, err := queueFiles(filepath.Join(root, "queue", "pending"))
+	if err != nil {
+		t.Fatalf("queueFiles: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("pending batch files = %d, want 1 batched file for 5 events", len(files))
+	}
+}

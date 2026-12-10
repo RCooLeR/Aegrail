@@ -32,6 +32,7 @@ func agentCommandSet(meta domain.AppMeta) []*urfavecli.Command {
 		agentInstallCommand(),
 		agentConfigCommand(),
 		agentStatusCommand(),
+		agentQueueCommand(),
 		agentEnqueueCommand(),
 		agentSendCommand("send", "send queued batches to the Hub"),
 		agentStartCommand(),

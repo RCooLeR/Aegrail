@@ -112,10 +112,23 @@ func (r *Runtime) CrawlBrowserPages(ctx context.Context, input BrowserCrawlInput
 		ctx, cancel = context.WithTimeout(ctx, input.TotalBudget)
 		defer cancel()
 	}
-	client := &http.Client{Timeout: timeout}
 	startedAt := time.Now().UTC()
 	result := BrowserCrawlResult{StartedAt: startedAt}
 	allowedHosts := allowedSeedHosts(input.URLs)
+	client := &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			if input.SameHostOnly && req.URL != nil {
+				if !allowedHosts[strings.ToLower(req.URL.Hostname())] {
+					return fmt.Errorf("redirect to %q is outside seed host set", req.URL.Hostname())
+				}
+			}
+			return nil
+		},
+	}
 	mode := browserCrawlModeStatic
 	if input.Rendered {
 		mode = browserCrawlModeRendered
