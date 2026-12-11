@@ -652,13 +652,15 @@ func runConfiguredDatabaseCollectorsWithRuntime(ctx context.Context, runtime *ag
 				})
 			}
 			if _, _, err := runtime.EnqueueEvents(ctx, agent.EnqueueEventsInput{
-				BatchID: dbQueueBatchID(site, snapshot),
-				App:     site.App,
-				Service: site.Service,
-				Source:  "agent.database",
-				Region:  config.Identity.Region,
-				Labels:  labels,
-				Events:  inputEvents,
+				BatchID:     dbQueueBatchID(site, snapshot),
+				Project:     site.Project,
+				Environment: site.Environment,
+				App:         site.App,
+				Service:     site.Service,
+				Source:      "agent.database",
+				Region:      config.Identity.Region,
+				Labels:      labels,
+				Events:      inputEvents,
 			}); err != nil {
 				return agentDatabaseRunResult{}, fmt.Errorf("site %s database %s enqueue: %w", site.Slug, name, err)
 			}
@@ -791,13 +793,15 @@ func runConfiguredBrowserCrawls(ctx context.Context, runtime *agent.Runtime, con
 			})
 		}
 		if _, _, err := runtime.EnqueueEvents(ctx, agent.EnqueueEventsInput{
-			BatchID: browserQueueBatchID(site, crawlResult),
-			App:     site.App,
-			Service: site.Service,
-			Source:  "agent.browser",
-			Region:  config.Identity.Region,
-			Labels:  labels,
-			Events:  inputEvents,
+			BatchID:     browserQueueBatchID(site, crawlResult),
+			Project:     site.Project,
+			Environment: site.Environment,
+			App:         site.App,
+			Service:     site.Service,
+			Source:      "agent.browser",
+			Region:      config.Identity.Region,
+			Labels:      labels,
+			Events:      inputEvents,
 		}); err != nil {
 			return agentBrowserRunResult{}, fmt.Errorf("site %s browser enqueue: %w", site.Slug, err)
 		}
@@ -873,12 +877,14 @@ func runConfiguredSurfaceChecks(ctx context.Context, runtime *agent.Runtime, con
 				})
 			}
 			if _, _, err := runtime.EnqueueEvents(ctx, agent.EnqueueEventsInput{
-				App:     site.App,
-				Service: site.Service,
-				Source:  "agent.surface",
-				Region:  config.Identity.Region,
-				Labels:  labels,
-				Events:  inputs,
+				Project:     site.Project,
+				Environment: site.Environment,
+				App:         site.App,
+				Service:     site.Service,
+				Source:      "agent.surface",
+				Region:      config.Identity.Region,
+				Labels:      labels,
+				Events:      inputs,
 			}); err != nil {
 				warnings = append(warnings, fmt.Sprintf("site %s surface enqueue: %v", site.Slug, err))
 				continue

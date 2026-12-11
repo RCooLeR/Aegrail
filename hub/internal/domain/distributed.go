@@ -104,13 +104,15 @@ type Agent struct {
 	NodePublicKey         string
 	PreviousNodePublicKey string
 	KeyRotatedAt          *time.Time
+	OrgScope              bool
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
 }
 
 type AgentUpdate struct {
-	AgentID string
-	Version string
+	AgentID  string
+	Version  string
+	OrgScope *bool
 }
 
 type DistributedEventContext struct {

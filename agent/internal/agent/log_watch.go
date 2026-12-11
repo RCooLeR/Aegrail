@@ -39,13 +39,15 @@ const (
 )
 
 type LogWatchOptions struct {
-	Paths     []string
-	StatePath string
-	NoEvents  bool
-	App       string
-	Service   string
-	Region    string
-	Labels    map[string]string
+	Paths       []string
+	StatePath   string
+	NoEvents    bool
+	Project     string
+	Environment string
+	App         string
+	Service     string
+	Region      string
+	Labels      map[string]string
 }
 
 type LogWatchResult struct {
@@ -262,6 +264,8 @@ func (r *Runtime) ScanLogPaths(ctx context.Context, options LogWatchOptions) (Lo
 	}
 	if hadState && !options.NoEvents && len(targets) > 0 && result.Queued == 0 {
 		event := logScanCompletedEvent(len(targets), false, result.Rotated)
+		event.Project = options.Project
+		event.Environment = options.Environment
 		event.App = options.App
 		event.Service = options.Service
 		event.Region = options.Region
@@ -273,6 +277,8 @@ func (r *Runtime) ScanLogPaths(ctx context.Context, options LogWatchOptions) (Lo
 	}
 	if !hadState && !options.NoEvents && len(targets) > 0 {
 		event := logBaselineCreatedEvent(len(targets))
+		event.Project = options.Project
+		event.Environment = options.Environment
 		event.App = options.App
 		event.Service = options.Service
 		event.Region = options.Region
@@ -310,12 +316,14 @@ func (r *Runtime) enqueueLogLineBatches(ctx context.Context, path string, genera
 		}
 		batchID := "log-" + hex.EncodeToString(hasher.Sum(nil))[:24]
 		if _, _, err := r.EnqueueEvents(ctx, EnqueueEventsInput{
-			BatchID: batchID,
-			App:     options.App,
-			Service: options.Service,
-			Region:  options.Region,
-			Labels:  options.Labels,
-			Events:  chunk,
+			BatchID:     batchID,
+			Project:     options.Project,
+			Environment: options.Environment,
+			App:         options.App,
+			Service:     options.Service,
+			Region:      options.Region,
+			Labels:      options.Labels,
+			Events:      chunk,
 		}); err != nil {
 			return err
 		}

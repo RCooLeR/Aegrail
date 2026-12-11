@@ -27,16 +27,18 @@ const watchFullHashEvery = time.Hour
 const maxWatchEventsPerBatch = 100
 
 type WatchOptions struct {
-	Paths     []string
-	Root      string
-	Profiles  []string
-	Exclude   []string
-	StatePath string
-	NoEvents  bool
-	App       string
-	Service   string
-	Region    string
-	Labels    map[string]string
+	Paths       []string
+	Root        string
+	Profiles    []string
+	Exclude     []string
+	StatePath   string
+	NoEvents    bool
+	Project     string
+	Environment string
+	App         string
+	Service     string
+	Region      string
+	Labels      map[string]string
 }
 
 type WatchResult struct {
@@ -132,6 +134,8 @@ func (r *Runtime) ScanWatchedPaths(ctx context.Context, options WatchOptions) (W
 		}
 		if len(events) == 0 {
 			heartbeat := fileScanCompletedEvent(len(current), false)
+			heartbeat.Project = options.Project
+			heartbeat.Environment = options.Environment
 			heartbeat.App = options.App
 			heartbeat.Service = options.Service
 			heartbeat.Region = options.Region
@@ -146,6 +150,8 @@ func (r *Runtime) ScanWatchedPaths(ctx context.Context, options WatchOptions) (W
 		}
 	} else if !options.NoEvents && len(current) > 0 {
 		baseline := fileBaselineCreatedEvent(len(current))
+		baseline.Project = options.Project
+		baseline.Environment = options.Environment
 		baseline.App = options.App
 		baseline.Service = options.Service
 		baseline.Region = options.Region
@@ -182,12 +188,14 @@ func (r *Runtime) enqueueWatchEventBatches(ctx context.Context, events []Enqueue
 		}
 		batchID := "file-" + hex.EncodeToString(hasher.Sum(nil))[:24]
 		if _, _, err := r.EnqueueEvents(ctx, EnqueueEventsInput{
-			BatchID: batchID,
-			App:     options.App,
-			Service: options.Service,
-			Region:  options.Region,
-			Labels:  options.Labels,
-			Events:  chunk,
+			BatchID:     batchID,
+			Project:     options.Project,
+			Environment: options.Environment,
+			App:         options.App,
+			Service:     options.Service,
+			Region:      options.Region,
+			Labels:      options.Labels,
+			Events:      chunk,
 		}); err != nil {
 			return queued, err
 		}

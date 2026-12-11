@@ -21,15 +21,17 @@ const (
 )
 
 type GateEventsWatchOptions struct {
-	Path      string
-	SiteID    string
-	SiteSlug  string
-	StatePath string
-	NoEvents  bool
-	App       string
-	Service   string
-	Region    string
-	Labels    map[string]string
+	Path        string
+	SiteID      string
+	SiteSlug    string
+	StatePath   string
+	NoEvents    bool
+	Project     string
+	Environment string
+	App         string
+	Service     string
+	Region      string
+	Labels      map[string]string
 }
 
 type GateEventsWatchResult struct {
@@ -185,12 +187,14 @@ func (r *Runtime) ScanGateEvents(ctx context.Context, options GateEventsWatchOpt
 	queued := 0
 	if len(events) > 0 {
 		if _, _, err := r.EnqueueEvents(ctx, EnqueueEventsInput{
-			App:     options.App,
-			Service: options.Service,
-			Source:  "agent.gate_events",
-			Region:  options.Region,
-			Labels:  options.Labels,
-			Events:  events,
+			Project:     options.Project,
+			Environment: options.Environment,
+			App:         options.App,
+			Service:     options.Service,
+			Source:      "agent.gate_events",
+			Region:      options.Region,
+			Labels:      options.Labels,
+			Events:      events,
 		}); err != nil {
 			return GateEventsWatchResult{}, err
 		}

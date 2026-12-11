@@ -204,13 +204,27 @@ func (h *Hub) resolveIngestScope(ctx context.Context, input IngestEventsInput) (
 	if err != nil {
 		return ports.InventoryIngestScopePath{}, err
 	}
-	host, err := h.resolveHostPath(ctx, orgSlug, projectSlug, environmentSlug, hostSlug)
-	if err != nil {
-		return ports.InventoryIngestScopePath{}, err
+	host, hostErr := h.resolveHostPath(ctx, orgSlug, projectSlug, environmentSlug, hostSlug)
+	var agent domain.Agent
+	if hostErr == nil {
+		agent, err = h.resolveAgent(ctx, host.ID, agentID)
 	}
-	agent, err := h.resolveAgent(ctx, host.ID, agentID)
-	if err != nil {
-		return ports.InventoryIngestScopePath{}, err
+	if hostErr != nil || err != nil {
+		// Allow an explicitly org-scoped shared edge agent registered on a host
+		// in the same organization to ingest into any project/environment of
+		// that organization.
+		orgHost, orgAgent, ok, orgErr := h.resolveOrgScopedAgent(ctx, org.ID, hostSlug, agentID)
+		if orgErr != nil {
+			return ports.InventoryIngestScopePath{}, orgErr
+		}
+		if !ok {
+			if hostErr != nil {
+				return ports.InventoryIngestScopePath{}, hostErr
+			}
+			return ports.InventoryIngestScopePath{}, err
+		}
+		host = orgHost
+		agent = orgAgent
 	}
 
 	var app domain.MonitoredApp
@@ -238,6 +252,38 @@ func (h *Hub) resolveIngestScope(ctx context.Context, input IngestEventsInput) (
 		App:          app,
 		Service:      service,
 	}, nil
+}
+
+func (h *Hub) resolveOrgScopedAgent(ctx context.Context, organizationID domain.ID, hostSlug string, agentID string) (domain.Host, domain.Agent, bool, error) {
+	if strings.TrimSpace(agentID) == "" || strings.TrimSpace(hostSlug) == "" {
+		return domain.Host{}, domain.Agent{}, false, nil
+	}
+	agent, ok, err := h.inventory.FindAgentByAgentID(ctx, agentID)
+	if err != nil {
+		return domain.Host{}, domain.Agent{}, false, wrapStorageError(err)
+	}
+	if !ok || !agent.OrgScope {
+		return domain.Host{}, domain.Agent{}, false, nil
+	}
+	tree, err := h.ListInventoryScopeTree(ctx)
+	if err != nil {
+		return domain.Host{}, domain.Agent{}, false, err
+	}
+	for _, orgScope := range tree.Organizations {
+		if orgScope.Organization.ID != organizationID {
+			continue
+		}
+		for _, projScope := range orgScope.Projects {
+			for _, envScope := range projScope.Environments {
+				for _, hostScope := range envScope.Hosts {
+					if hostScope.Host.ID == agent.HostID && hostScope.Host.Slug == hostSlug {
+						return hostScope.Host, agent, true, nil
+					}
+				}
+			}
+		}
+	}
+	return domain.Host{}, domain.Agent{}, false, nil
 }
 
 func (h *Hub) enqueueAutoCorrelation(ctx context.Context, organizationSlug string, projectSlug string, environmentSlug string, appSlug string, events []domain.IngestEvent) bool {

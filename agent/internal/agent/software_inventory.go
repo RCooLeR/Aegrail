@@ -48,15 +48,17 @@ type SoftwareInventoryState struct {
 }
 
 type SoftwareInventoryOptions struct {
-	Root      string
-	SiteSlug  string
-	SiteKind  string
-	StatePath string
-	NoEvents  bool
-	App       string
-	Service   string
-	Region    string
-	Labels    map[string]string
+	Root        string
+	SiteSlug    string
+	SiteKind    string
+	StatePath   string
+	NoEvents    bool
+	Project     string
+	Environment string
+	App         string
+	Service     string
+	Region      string
+	Labels      map[string]string
 }
 
 type SoftwareInventoryResult struct {
@@ -264,12 +266,14 @@ func (r *Runtime) ScanSoftwareInventory(ctx context.Context, options SoftwareInv
 			},
 		}
 		if _, _, err := r.EnqueueEvents(ctx, EnqueueEventsInput{
-			App:     options.App,
-			Service: options.Service,
-			Source:  "agent.software_inventory",
-			Region:  options.Region,
-			Labels:  options.Labels,
-			Events:  []EnqueueEventInput{ev},
+			Project:     options.Project,
+			Environment: options.Environment,
+			App:         options.App,
+			Service:     options.Service,
+			Source:      "agent.software_inventory",
+			Region:      options.Region,
+			Labels:      options.Labels,
+			Events:      []EnqueueEventInput{ev},
 		}); err != nil {
 			return result, err
 		}

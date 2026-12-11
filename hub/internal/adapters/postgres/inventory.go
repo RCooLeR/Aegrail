@@ -386,8 +386,8 @@ func (r *InventoryRepository) FindHostBySlug(ctx context.Context, environmentID 
 
 func (r *InventoryRepository) SaveAgent(ctx context.Context, agent domain.Agent) (domain.Agent, error) {
 	const query = `
-		INSERT INTO agents (host_id, agent_id, fingerprint, version, last_seen_at, wire_protocol, node_public_key)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO agents (host_id, agent_id, fingerprint, version, last_seen_at, wire_protocol, node_public_key, org_scope)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (agent_id) DO UPDATE
 		SET host_id = EXCLUDED.host_id,
 			fingerprint = EXCLUDED.fingerprint,
@@ -398,15 +398,16 @@ func (r *InventoryRepository) SaveAgent(ctx context.Context, agent domain.Agent)
 				WHEN EXCLUDED.node_public_key = '' THEN agents.node_public_key
 				ELSE EXCLUDED.node_public_key
 			END,
+			org_scope = EXCLUDED.org_scope,
 			updated_at = now()
 		WHERE agents.node_public_key = ''
 			OR EXCLUDED.node_public_key = ''
 			OR agents.node_public_key = EXCLUDED.node_public_key
-		RETURNING id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, created_at, updated_at
+		RETURNING id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, org_scope, created_at, updated_at
 	`
 	var saved domain.Agent
-	err := r.pool.QueryRow(ctx, query, agent.HostID, agent.AgentID, agent.Fingerprint, agent.Version, agent.LastSeenAt, agent.WireProtocol, agent.NodePublicKey).Scan(
-		&saved.ID, &saved.HostID, &saved.AgentID, &saved.Fingerprint, &saved.Version, &saved.LastSeenAt, &saved.WireProtocol, &saved.NodePublicKey, &saved.CreatedAt, &saved.UpdatedAt,
+	err := r.pool.QueryRow(ctx, query, agent.HostID, agent.AgentID, agent.Fingerprint, agent.Version, agent.LastSeenAt, agent.WireProtocol, agent.NodePublicKey, agent.OrgScope).Scan(
+		&saved.ID, &saved.HostID, &saved.AgentID, &saved.Fingerprint, &saved.Version, &saved.LastSeenAt, &saved.WireProtocol, &saved.NodePublicKey, &saved.OrgScope, &saved.CreatedAt, &saved.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Agent{}, ports.ErrAgentAlreadyProvisioned
@@ -419,19 +420,20 @@ func (r *InventoryRepository) UpdateAgent(ctx context.Context, agentID domain.ID
 		UPDATE agents
 		SET agent_id = $2,
 			version = $3,
+			org_scope = COALESCE($4, org_scope),
 			updated_at = now()
 		WHERE id = $1
-		RETURNING id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, created_at, updated_at
+		RETURNING id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, org_scope, created_at, updated_at
 	`
 	var saved domain.Agent
-	err := r.pool.QueryRow(ctx, query, agentID, update.AgentID, update.Version).Scan(
-		&saved.ID, &saved.HostID, &saved.AgentID, &saved.Fingerprint, &saved.Version, &saved.LastSeenAt, &saved.WireProtocol, &saved.NodePublicKey, &saved.CreatedAt, &saved.UpdatedAt,
+	err := r.pool.QueryRow(ctx, query, agentID, update.AgentID, update.Version, update.OrgScope).Scan(
+		&saved.ID, &saved.HostID, &saved.AgentID, &saved.Fingerprint, &saved.Version, &saved.LastSeenAt, &saved.WireProtocol, &saved.NodePublicKey, &saved.OrgScope, &saved.CreatedAt, &saved.UpdatedAt,
 	)
 	return saved, err
 }
 
 func (r *InventoryRepository) ListAgents(ctx context.Context, hostID domain.ID) ([]domain.Agent, error) {
-	rows, err := r.pool.Query(ctx, `SELECT id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, created_at, updated_at FROM agents WHERE host_id = $1 ORDER BY agent_id`, hostID)
+	rows, err := r.pool.Query(ctx, `SELECT id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, org_scope, created_at, updated_at FROM agents WHERE host_id = $1 ORDER BY agent_id`, hostID)
 	if err != nil {
 		return nil, err
 	}
@@ -439,7 +441,7 @@ func (r *InventoryRepository) ListAgents(ctx context.Context, hostID domain.ID) 
 	var items []domain.Agent
 	for rows.Next() {
 		var item domain.Agent
-		if err := rows.Scan(&item.ID, &item.HostID, &item.AgentID, &item.Fingerprint, &item.Version, &item.LastSeenAt, &item.WireProtocol, &item.NodePublicKey, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.HostID, &item.AgentID, &item.Fingerprint, &item.Version, &item.LastSeenAt, &item.WireProtocol, &item.NodePublicKey, &item.OrgScope, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -449,8 +451,8 @@ func (r *InventoryRepository) ListAgents(ctx context.Context, hostID domain.ID) 
 
 func (r *InventoryRepository) FindAgentByAgentID(ctx context.Context, agentID string) (domain.Agent, bool, error) {
 	var item domain.Agent
-	err := r.pool.QueryRow(ctx, `SELECT id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, previous_node_public_key, key_rotated_at, created_at, updated_at FROM agents WHERE agent_id = $1`, agentID).Scan(
-		&item.ID, &item.HostID, &item.AgentID, &item.Fingerprint, &item.Version, &item.LastSeenAt, &item.WireProtocol, &item.NodePublicKey, &item.PreviousNodePublicKey, &item.KeyRotatedAt, &item.CreatedAt, &item.UpdatedAt,
+	err := r.pool.QueryRow(ctx, `SELECT id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, previous_node_public_key, key_rotated_at, org_scope, created_at, updated_at FROM agents WHERE agent_id = $1`, agentID).Scan(
+		&item.ID, &item.HostID, &item.AgentID, &item.Fingerprint, &item.Version, &item.LastSeenAt, &item.WireProtocol, &item.NodePublicKey, &item.PreviousNodePublicKey, &item.KeyRotatedAt, &item.OrgScope, &item.CreatedAt, &item.UpdatedAt,
 	)
 	ok, err := found(err)
 	return item, ok, err
@@ -469,9 +471,9 @@ func (r *InventoryRepository) RotateAgentPublicKey(ctx context.Context, agentRow
 		    key_rotated_at = $4,
 		    updated_at = $4
 		WHERE id = $1
-		RETURNING id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, previous_node_public_key, key_rotated_at, created_at, updated_at
+		RETURNING id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, previous_node_public_key, key_rotated_at, org_scope, created_at, updated_at
 	`, agentRowID, newPublicKey, newFingerprint, rotatedAt.UTC()).Scan(
-		&saved.ID, &saved.HostID, &saved.AgentID, &saved.Fingerprint, &saved.Version, &saved.LastSeenAt, &saved.WireProtocol, &saved.NodePublicKey, &saved.PreviousNodePublicKey, &saved.KeyRotatedAt, &saved.CreatedAt, &saved.UpdatedAt,
+		&saved.ID, &saved.HostID, &saved.AgentID, &saved.Fingerprint, &saved.Version, &saved.LastSeenAt, &saved.WireProtocol, &saved.NodePublicKey, &saved.PreviousNodePublicKey, &saved.KeyRotatedAt, &saved.OrgScope, &saved.CreatedAt, &saved.UpdatedAt,
 	)
 	return saved, err
 }
@@ -494,7 +496,7 @@ func (r *InventoryRepository) GetInventoryIngestScope(ctx context.Context, organ
 			e.id::text, e.project_id::text, e.slug::text, e.name, e.created_at, e.updated_at,
 			h.id::text, h.environment_id::text, h.slug::text, h.hostname, h.region, h.labels, h.created_at, h.updated_at,
 			a.id::text, a.host_id::text, a.agent_id::text, a.fingerprint, a.version, a.last_seen_at,
-				a.wire_protocol, a.node_public_key, a.created_at, a.updated_at,
+				a.wire_protocol, a.node_public_key, a.org_scope, a.created_at, a.updated_at,
 			coalesce(ma.id::text, ''), coalesce(ma.environment_id::text, ''), coalesce(ma.slug::text, ''),
 				coalesce(ma.name, ''), coalesce(ma.kind, ''), coalesce(ma.created_at, 'epoch'::timestamptz),
 				coalesce(ma.updated_at, 'epoch'::timestamptz),
@@ -504,15 +506,18 @@ func (r *InventoryRepository) GetInventoryIngestScope(ctx context.Context, organ
 		FROM organizations o
 		JOIN projects p ON p.organization_id = o.id
 		JOIN environments e ON e.project_id = p.id
-		JOIN hosts h ON h.environment_id = e.id
-		JOIN agents a ON a.host_id = h.id
+		JOIN agents a ON a.agent_id = $5
+		JOIN hosts h ON h.id = a.host_id
+		JOIN environments ae ON ae.id = h.environment_id
+		JOIN projects ap ON ap.id = ae.project_id
 		LEFT JOIN monitored_apps ma ON ma.environment_id = e.id AND ma.slug = nullif($6::text, '')
 		LEFT JOIN services s ON s.app_id = ma.id AND s.slug = nullif($7::text, '')
 		WHERE o.slug = $1
 			AND p.slug = $2
 			AND e.slug = $3
 			AND h.slug = $4
-			AND a.agent_id = $5
+			AND ap.organization_id = o.id
+			AND (h.environment_id = e.id OR a.org_scope = true)
 			AND ($6::text = '' OR ma.id IS NOT NULL)
 			AND ($7::text = '' OR s.id IS NOT NULL)
 	`
@@ -523,7 +528,7 @@ func (r *InventoryRepository) GetInventoryIngestScope(ctx context.Context, organ
 		&scope.Environment.ID, &scope.Environment.ProjectID, &scope.Environment.Slug, &scope.Environment.Name, &scope.Environment.CreatedAt, &scope.Environment.UpdatedAt,
 		&scope.Host.ID, &scope.Host.EnvironmentID, &scope.Host.Slug, &scope.Host.Hostname, &scope.Host.Region, &scope.Host.Labels, &scope.Host.CreatedAt, &scope.Host.UpdatedAt,
 		&scope.Agent.ID, &scope.Agent.HostID, &scope.Agent.AgentID, &scope.Agent.Fingerprint, &scope.Agent.Version, &scope.Agent.LastSeenAt,
-		&scope.Agent.WireProtocol, &scope.Agent.NodePublicKey, &scope.Agent.CreatedAt, &scope.Agent.UpdatedAt,
+		&scope.Agent.WireProtocol, &scope.Agent.NodePublicKey, &scope.Agent.OrgScope, &scope.Agent.CreatedAt, &scope.Agent.UpdatedAt,
 		&scope.App.ID, &scope.App.EnvironmentID, &scope.App.Slug, &scope.App.Name, &scope.App.Kind, &scope.App.CreatedAt, &scope.App.UpdatedAt,
 		&scope.Service.ID, &scope.Service.AppID, &scope.Service.Slug, &scope.Service.Name, &scope.Service.Role, &scope.Service.CreatedAt, &scope.Service.UpdatedAt,
 	)
@@ -803,7 +808,7 @@ func (r *InventoryRepository) listAgentsForHosts(ctx context.Context, hosts []do
 		ids = append(ids, host.ID)
 	}
 	rows, err := r.pool.Query(ctx, `
-		SELECT id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, created_at, updated_at
+		SELECT id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, org_scope, created_at, updated_at
 		FROM agents
 		WHERE host_id = ANY($1::uuid[])
 		ORDER BY host_id, agent_id
@@ -814,7 +819,7 @@ func (r *InventoryRepository) listAgentsForHosts(ctx context.Context, hosts []do
 	defer rows.Close()
 	for rows.Next() {
 		var item domain.Agent
-		if err := rows.Scan(&item.ID, &item.HostID, &item.AgentID, &item.Fingerprint, &item.Version, &item.LastSeenAt, &item.WireProtocol, &item.NodePublicKey, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.HostID, &item.AgentID, &item.Fingerprint, &item.Version, &item.LastSeenAt, &item.WireProtocol, &item.NodePublicKey, &item.OrgScope, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
 		byHost[item.HostID] = append(byHost[item.HostID], item)
@@ -908,7 +913,7 @@ func (r *InventoryRepository) listAllHosts(ctx context.Context) ([]domain.Host, 
 }
 
 func (r *InventoryRepository) listAllAgents(ctx context.Context) ([]domain.Agent, error) {
-	rows, err := r.pool.Query(ctx, `SELECT id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, created_at, updated_at FROM agents ORDER BY host_id, agent_id`)
+	rows, err := r.pool.Query(ctx, `SELECT id::text, host_id::text, agent_id::text, fingerprint, version, last_seen_at, wire_protocol, node_public_key, org_scope, created_at, updated_at FROM agents ORDER BY host_id, agent_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -916,7 +921,7 @@ func (r *InventoryRepository) listAllAgents(ctx context.Context) ([]domain.Agent
 	var items []domain.Agent
 	for rows.Next() {
 		var item domain.Agent
-		if err := rows.Scan(&item.ID, &item.HostID, &item.AgentID, &item.Fingerprint, &item.Version, &item.LastSeenAt, &item.WireProtocol, &item.NodePublicKey, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.HostID, &item.AgentID, &item.Fingerprint, &item.Version, &item.LastSeenAt, &item.WireProtocol, &item.NodePublicKey, &item.OrgScope, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, item)

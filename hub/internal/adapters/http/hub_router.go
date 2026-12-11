@@ -351,6 +351,7 @@ type agentResponse struct {
 	LastSeenAt    *time.Time `json:"last_seen_at,omitempty"`
 	WireProtocol  string     `json:"wire_protocol,omitempty"`
 	NodePublicKey string     `json:"node_public_key,omitempty"`
+	OrgScope      bool       `json:"org_scope,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
@@ -2680,6 +2681,7 @@ func agentRecord(agent domain.Agent) agentResponse {
 		LastSeenAt:    agent.LastSeenAt,
 		WireProtocol:  agent.WireProtocol,
 		NodePublicKey: agent.NodePublicKey,
+		OrgScope:      agent.OrgScope,
 		CreatedAt:     agent.CreatedAt,
 		UpdatedAt:     agent.UpdatedAt,
 	}

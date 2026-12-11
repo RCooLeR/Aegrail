@@ -123,8 +123,8 @@ func BuildServerConfigCoverageReports(config ServerConfig, reportedAt time.Time)
 			Schema:      ServerConfigCoverageSchema,
 			ReportedAt:  reportedAt.UTC(),
 			Org:         config.Identity.Org,
-			Project:     config.Identity.Project,
-			Environment: config.Identity.Environment,
+			Project:     firstNonEmptyString(site.Project, config.Identity.Project),
+			Environment: firstNonEmptyString(site.Environment, config.Identity.Environment),
 			Host:        config.Identity.Host,
 			AgentID:     config.Identity.AgentID,
 			Region:      config.Identity.Region,
@@ -192,12 +192,14 @@ func (r *Runtime) QueueServerConfigCoverage(ctx context.Context, config ServerCo
 		})
 		labels["coverage_level"] = report.Coverage.Level
 		if _, _, err := r.EnqueueEvents(ctx, EnqueueEventsInput{
-			BatchID: "coverage-" + safeFilename(report.Site.Slug) + "-" + now.Format("20060102T150405.000000000Z"),
-			App:     report.Site.App,
-			Service: report.Site.Service,
-			Source:  "agent.coverage",
-			Region:  config.Identity.Region,
-			Labels:  labels,
+			BatchID:     "coverage-" + safeFilename(report.Site.Slug) + "-" + now.Format("20060102T150405.000000000Z"),
+			Project:     report.Project,
+			Environment: report.Environment,
+			App:         report.Site.App,
+			Service:     report.Site.Service,
+			Source:      "agent.coverage",
+			Region:      config.Identity.Region,
+			Labels:      labels,
 			Events: []EnqueueEventInput{
 				{
 					EventTime: report.ReportedAt,

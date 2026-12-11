@@ -1,7 +1,7 @@
 import { Card, IconBadge, type Tone } from "@rcooler/react-ui";
 import type { CSSProperties } from "react";
 import type { CompanyModel, InstanceModel } from "../../estate";
-import { buildSiteRows, companiesFromInstances, findingCountLabel } from "../model/viewModels";
+import { buildSiteRows, companiesFromInstances, findingCountLabel, summarizeUniqueAgents } from "../model/viewModels";
 import type { DashboardStats } from "../types";
 import { formatRelative } from "../utils/time";
 import { EmptyState, MetricCard, StatusPill } from "../components/common";
@@ -70,9 +70,10 @@ export function OverviewPage({
 }
 
 function CompanyCard({ company, onCompany }: { company: CompanyModel; onCompany: (company: CompanyModel) => void }) {
-  const activeAgents = company.instances.reduce((sum, instance) => sum + instance.activeAgentCount, 0);
-  const agentCount = company.instances.reduce((sum, instance) => sum + instance.agentCount, 0);
-  const sites = [...buildSiteRows(company.instances)].sort(compareSitesBySeverity).slice(0, 5);
+  const agents = summarizeUniqueAgents(company.instances);
+  const allSites = [...buildSiteRows(company.instances)].sort(compareSitesBySeverity);
+  const sites = allSites.slice(0, 12);
+  const hiddenSites = allSites.length - sites.length;
   const tone = statusTone[company.status];
   return (
     <section className="card stack" style={{ gap: 12 }}>
@@ -91,7 +92,7 @@ function CompanyCard({ company, onCompany }: { company: CompanyModel; onCompany:
         <span><b>{findingCountLabel(company.criticalFindings, company.findingCountsExact)}</b> critical</span>
         <span><b>{company.siteCount}</b> sites</span>
         <span><b>{company.instances.length}</b> nodes</span>
-        <span><b>{activeAgents}/{agentCount}</b> agents</span>
+        <span><b>{agents.active}/{agents.total}</b> agents</span>
         <span>last signal <b>{formatRelative(company.lastSignalAt)}</b></span>
       </div>
       <div className="scroll" role="table" aria-label={`${company.companyName} sites`}>
@@ -113,6 +114,7 @@ function CompanyCard({ company, onCompany }: { company: CompanyModel; onCompany:
         ))}
       </div>
       <div className="hd">
+        {hiddenSites > 0 ? <span className="mu sm">+{hiddenSites} more sites</span> : <span />}
         <button className="btn gh sp" type="button" onClick={() => onCompany(company)}>
           Show nodes
           <UiIcon name="chevron-right" />

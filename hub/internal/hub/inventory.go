@@ -204,12 +204,14 @@ type SaveAgentInput struct {
 	Version          string
 	WireProtocol     string
 	NodePublicKey    string
+	OrgScope         bool
 }
 
 type UpdateAgentInput struct {
-	ID      string
-	AgentID string
-	Version string
+	ID       string
+	AgentID  string
+	Version  string
+	OrgScope *bool
 }
 
 type SaveDeploymentMarkerInput struct {
@@ -662,6 +664,7 @@ func (h *Hub) SaveAgent(ctx context.Context, input SaveAgentInput) (domain.Agent
 		LastSeenAt:    &now,
 		WireProtocol:  wireProtocol,
 		NodePublicKey: nodePublicKey,
+		OrgScope:      input.OrgScope,
 	})
 }
 
@@ -686,8 +689,9 @@ func (h *Hub) UpdateAgent(ctx context.Context, input UpdateAgentInput) (domain.A
 		return domain.Agent{}, errors.New("node id is required")
 	}
 	return h.inventory.UpdateAgent(ctx, id, domain.AgentUpdate{
-		AgentID: agentID,
-		Version: strings.TrimSpace(input.Version),
+		AgentID:  agentID,
+		Version:  strings.TrimSpace(input.Version),
+		OrgScope: input.OrgScope,
 	})
 }
 

@@ -68,27 +68,31 @@ func (i Identity) UsesWireProtocol() bool {
 }
 
 type EnqueueEventInput struct {
-	BatchID   string
-	EventTime time.Time
-	App       string
-	Service   string
-	Type      string
-	Target    string
-	Severity  string
-	Message   string
-	Region    string
-	Labels    map[string]string
-	Payload   map[string]any
+	BatchID     string
+	EventTime   time.Time
+	Project     string
+	Environment string
+	App         string
+	Service     string
+	Type        string
+	Target      string
+	Severity    string
+	Message     string
+	Region      string
+	Labels      map[string]string
+	Payload     map[string]any
 }
 
 type EnqueueEventsInput struct {
-	BatchID string
-	App     string
-	Service string
-	Source  string
-	Region  string
-	Labels  map[string]string
-	Events  []EnqueueEventInput
+	BatchID     string
+	Project     string
+	Environment string
+	App         string
+	Service     string
+	Source      string
+	Region      string
+	Labels      map[string]string
+	Events      []EnqueueEventInput
 }
 
 type QueuedBatch struct {
@@ -275,12 +279,14 @@ func (r *Runtime) Status(ctx context.Context) (QueueStatus, error) {
 
 func (r *Runtime) EnqueueEvent(ctx context.Context, input EnqueueEventInput) (QueuedBatch, string, error) {
 	return r.EnqueueEvents(ctx, EnqueueEventsInput{
-		BatchID: input.BatchID,
-		App:     input.App,
-		Service: input.Service,
-		Region:  input.Region,
-		Labels:  input.Labels,
-		Events:  []EnqueueEventInput{input},
+		BatchID:     input.BatchID,
+		Project:     input.Project,
+		Environment: input.Environment,
+		App:         input.App,
+		Service:     input.Service,
+		Region:      input.Region,
+		Labels:      input.Labels,
+		Events:      []EnqueueEventInput{input},
 	})
 }
 
@@ -351,12 +357,14 @@ func (r *Runtime) EnqueueEvents(ctx context.Context, input EnqueueEventsInput) (
 			Payload:  payload,
 		})
 	}
+	project := firstNonEmptyString(input.Project, identity.Project)
+	environment := firstNonEmptyString(input.Environment, identity.Environment)
 	batch := QueuedBatch{
 		Schema:      QueueSchema,
 		QueuedAt:    r.now().UTC(),
 		Org:         identity.Org,
-		Project:     identity.Project,
-		Environment: identity.Environment,
+		Project:     project,
+		Environment: environment,
 		App:         app,
 		Service:     service,
 		Host:        identity.Host,

@@ -5,6 +5,64 @@ import type { AllowlistRow, BrowserScriptRow, DashboardStats, FilterState, Issue
 import { operatorActionGuidance } from "../utils/metadata";
 import { newest, titleCase } from "../utils/time";
 
+const agentFreshWindowMs = 30 * 60 * 1000;
+
+function isAgentTimestampFresh(value?: string) {
+  if (!value) return false;
+  const parsed = new Date(value).getTime();
+  return !Number.isNaN(parsed) && Date.now() - parsed <= agentFreshWindowMs;
+}
+
+export function summarizeUniqueAgents(instances: InstanceModel[]) {
+  const allAgentIds = new Set<string>();
+  const activeAgentIds = new Set<string>();
+  for (const instance of instances) {
+    for (const agent of instance.data.topology.data.agents) {
+      const id = agent.agent_id?.trim();
+      if (!id) continue;
+      allAgentIds.add(id);
+      if (isAgentTimestampFresh(agent.last_seen_at)) {
+        activeAgentIds.add(id);
+      }
+    }
+    for (const event of instance.data.timeline.data) {
+      const id = event.agent?.trim();
+      if (!id) continue;
+      allAgentIds.add(id);
+      if (isAgentTimestampFresh(event.event_time)) {
+        activeAgentIds.add(id);
+      }
+    }
+    for (const record of instance.data.coverage.data) {
+      const id = record.agent?.trim();
+      if (!id) continue;
+      allAgentIds.add(id);
+      if (isAgentTimestampFresh(record.reported_at)) {
+        activeAgentIds.add(id);
+      }
+    }
+  }
+  if (allAgentIds.size > 0) {
+    return { active: activeAgentIds.size, total: allAgentIds.size };
+  }
+  const byEnv = new Map<string, { active: number; total: number }>();
+  for (const instance of instances) {
+    const envKey = `${instance.companySlug}:${instance.projectSlug}:${instance.environmentSlug}`;
+    const prev = byEnv.get(envKey) ?? { active: 0, total: 0 };
+    byEnv.set(envKey, {
+      active: Math.max(prev.active, instance.activeAgentCount),
+      total: Math.max(prev.total, instance.agentCount)
+    });
+  }
+  let active = 0;
+  let total = 0;
+  for (const counts of byEnv.values()) {
+    active += counts.active;
+    total += counts.total;
+  }
+  return { active, total };
+}
+
 export function buildSiteRows(instances: InstanceModel[]): SiteRow[] {
   const groups = new Map<string, InstanceModel[]>();
   for (const instance of instances) {
@@ -14,9 +72,10 @@ export function buildSiteRows(instances: InstanceModel[]): SiteRow[] {
   return Array.from(groups.entries()).map(([key, groupInstances]) => {
     const first = groupInstances[0];
     const status = worstStatus(groupInstances);
+    const agents = summarizeUniqueAgents(groupInstances);
     return {
-      agentActive: groupInstances.reduce((sum, instance) => sum + instance.activeAgentCount, 0),
-      agentCount: groupInstances.reduce((sum, instance) => sum + instance.agentCount, 0),
+      agentActive: agents.active,
+      agentCount: agents.total,
       companyName: first.companyName,
       companySlug: first.companySlug,
       criticalIssues: groupInstances.reduce((sum, instance) => sum + instance.criticalFindings, 0),

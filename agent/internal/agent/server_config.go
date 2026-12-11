@@ -58,6 +58,8 @@ type ServerSiteConfig struct {
 	Name         string                   `yaml:"name"`
 	Domain       string                   `yaml:"domain"`
 	Kind         string                   `yaml:"kind"`
+	Project      string                   `yaml:"project"`
+	Environment  string                   `yaml:"environment"`
 	App          string                   `yaml:"app"`
 	Service      string                   `yaml:"service"`
 	Root         string                   `yaml:"root"`
@@ -229,6 +231,8 @@ func NormalizeServerConfig(config ServerConfig) ServerConfig {
 		site.Name = strings.TrimSpace(site.Name)
 		site.Domain = strings.TrimSpace(site.Domain)
 		site.Kind = normalizeSiteKind(site.Kind)
+		site.Project = strings.TrimSpace(site.Project)
+		site.Environment = strings.TrimSpace(site.Environment)
 		site.App = strings.TrimSpace(site.App)
 		if site.App == "" {
 			site.App = site.Slug
@@ -600,16 +604,18 @@ func (r *Runtime) RunServerConfigScan(ctx context.Context, config ServerConfig, 
 		var siteErrs []string
 		if siteFilesEnabled(site) && (len(site.Files.Profiles) > 0 || len(site.Files.ExtraPaths) > 0) {
 			watchResult, err := r.ScanWatchedPaths(ctx, WatchOptions{
-				Paths:     site.Files.ExtraPaths,
-				Root:      site.Root,
-				Profiles:  site.Files.Profiles,
-				Exclude:   site.Files.Exclude,
-				StatePath: siteStatePath(config, site, "file-watch.json"),
-				NoEvents:  bootstrap,
-				App:       site.App,
-				Service:   site.Service,
-				Region:    config.Identity.Region,
-				Labels:    labels,
+				Paths:       site.Files.ExtraPaths,
+				Root:        site.Root,
+				Profiles:    site.Files.Profiles,
+				Exclude:     site.Files.Exclude,
+				StatePath:   siteStatePath(config, site, "file-watch.json"),
+				NoEvents:    bootstrap,
+				Project:     site.Project,
+				Environment: site.Environment,
+				App:         site.App,
+				Service:     site.Service,
+				Region:      config.Identity.Region,
+				Labels:      labels,
 			})
 			if err != nil {
 				msg := fmt.Sprintf("site %s file watch: %v", site.Slug, err)
@@ -623,15 +629,17 @@ func (r *Runtime) RunServerConfigScan(ctx context.Context, config ServerConfig, 
 			}
 			if site.Root != "" {
 				swResult, swErr := r.ScanSoftwareInventory(ctx, SoftwareInventoryOptions{
-					Root:      site.Root,
-					SiteSlug:  site.Slug,
-					SiteKind:  site.Kind,
-					StatePath: siteStatePath(config, site, "software-inventory.json"),
-					NoEvents:  bootstrap,
-					App:       site.App,
-					Service:   site.Service,
-					Region:    config.Identity.Region,
-					Labels:    labels,
+					Root:        site.Root,
+					SiteSlug:    site.Slug,
+					SiteKind:    site.Kind,
+					StatePath:   siteStatePath(config, site, "software-inventory.json"),
+					NoEvents:    bootstrap,
+					Project:     site.Project,
+					Environment: site.Environment,
+					App:         site.App,
+					Service:     site.Service,
+					Region:      config.Identity.Region,
+					Labels:      labels,
 				})
 				if swErr != nil {
 					msg := fmt.Sprintf("site %s software inventory: %v", site.Slug, swErr)
@@ -648,13 +656,15 @@ func (r *Runtime) RunServerConfigScan(ctx context.Context, config ServerConfig, 
 				logPaths = append(logPaths, log.Path)
 			}
 			logResult, err := r.ScanLogPaths(ctx, LogWatchOptions{
-				Paths:     logPaths,
-				StatePath: siteStatePath(config, site, "log-tail.json"),
-				NoEvents:  bootstrap,
-				App:       site.App,
-				Service:   site.Service,
-				Region:    config.Identity.Region,
-				Labels:    labels,
+				Paths:       logPaths,
+				StatePath:   siteStatePath(config, site, "log-tail.json"),
+				NoEvents:    bootstrap,
+				Project:     site.Project,
+				Environment: site.Environment,
+				App:         site.App,
+				Service:     site.Service,
+				Region:      config.Identity.Region,
+				Labels:      labels,
 			})
 			if err != nil {
 				msg := fmt.Sprintf("site %s log watch: %v", site.Slug, err)
@@ -669,15 +679,17 @@ func (r *Runtime) RunServerConfigScan(ctx context.Context, config ServerConfig, 
 		}
 		if site.GateEvents.Enabled && site.GateEvents.Path != "" {
 			gateResult, gateErr := r.ScanGateEvents(ctx, GateEventsWatchOptions{
-				Path:      site.GateEvents.Path,
-				SiteID:    site.GateEvents.SiteID,
-				SiteSlug:  site.Slug,
-				StatePath: siteStatePath(config, site, "gate-events.json"),
-				NoEvents:  bootstrap,
-				App:       site.App,
-				Service:   site.Service,
-				Region:    config.Identity.Region,
-				Labels:    labels,
+				Path:        site.GateEvents.Path,
+				SiteID:      site.GateEvents.SiteID,
+				SiteSlug:    site.Slug,
+				StatePath:   siteStatePath(config, site, "gate-events.json"),
+				NoEvents:    bootstrap,
+				Project:     site.Project,
+				Environment: site.Environment,
+				App:         site.App,
+				Service:     site.Service,
+				Region:      config.Identity.Region,
+				Labels:      labels,
 			})
 			if gateErr != nil {
 				msg := fmt.Sprintf("site %s gate events: %v", site.Slug, gateErr)
