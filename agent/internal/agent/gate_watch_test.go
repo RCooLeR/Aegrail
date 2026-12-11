@@ -100,17 +100,17 @@ func TestScanGateEventsFiltersBySiteID(t *testing.T) {
 	})
 
 	lines := `{"schema":"aegrail.gate.event.v1","time":"2026-12-10T12:00:00Z","site_id":"other.example","event_type":"waf.blocked","action":"blocked","ip":"203.0.113.10","method":"GET","route":"/","status":403,"rule_id":941100,"request_id":"r1"}` + "\n" +
-		`{"schema":"aegrail.gate.event.v1","time":"2026-12-10T12:01:00Z","site_id":"petcare.if.ua","event_type":"waf.blocked","action":"blocked","ip":"203.0.113.11","method":"POST","route":"/wp-login.php","status":403,"rule_id":942100,"request_id":"r2"}` + "\n"
+		`{"schema":"aegrail.gate.event.v1","time":"2026-12-10T12:01:00Z","site_id":"app.example.test","event_type":"waf.blocked","action":"blocked","ip":"203.0.113.11","method":"POST","route":"/wp-login.php","status":403,"rule_id":942100,"request_id":"r2"}` + "\n"
 	if err := os.WriteFile(sinkPath, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	res, err := rt.ScanGateEvents(context.Background(), GateEventsWatchOptions{
 		Path:      sinkPath,
-		SiteID:    "petcare.if.ua",
-		SiteSlug:  "petcare",
+		SiteID:    "app.example.test",
+		SiteSlug:  "example-site",
 		StatePath: statePath,
-		App:       "petcare",
+		App:       "main-web",
 		Service:   "web",
 	})
 	if err != nil {

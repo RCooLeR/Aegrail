@@ -8,12 +8,12 @@ import (
 )
 
 func TestParseNPMAccessLogProxyAndStandard(t *testing.T) {
-	proxyLine := `[11/Dec/2026:10:55:12 +0200] - 200 200 - GET https petcare.if.ua "/articles?token=secret&page=2" [Client 203.0.113.10] [Length 4321] [Gzip 3.12] [Sent-to petcare-site] "Mozilla/5.0" "https://google.com/?session=xyz"`
+	proxyLine := `[11/Dec/2026:10:55:12 +0200] - 200 200 - GET https app.example.test "/articles?token=secret&page=2" [Client 203.0.113.10] [Length 4321] [Gzip 3.12] [Sent-to app-upstream] "Mozilla/5.0" "https://referrer.example.test/?session=xyz"`
 	event, ok := parseStructuredLogEvent("/mnt/npm-logs/proxy-host-12_access.log", proxyLine)
 	if !ok {
 		t.Fatal("expected structured NPM proxy access event")
 	}
-	if event.Type != "log.access" || event.Payload["request_host"] != "petcare.if.ua" || event.Payload["remote_addr"] != "203.0.113.10" || event.Payload["status_code"] != 200 || event.Payload["method"] != "GET" || event.Payload["scheme"] != "https" || event.Payload["path"] != "/articles" || event.Payload["user_agent"] != "Mozilla/5.0" {
+	if event.Type != "log.access" || event.Payload["request_host"] != "app.example.test" || event.Payload["remote_addr"] != "203.0.113.10" || event.Payload["status_code"] != 200 || event.Payload["method"] != "GET" || event.Payload["scheme"] != "https" || event.Payload["path"] != "/articles" || event.Payload["user_agent"] != "Mozilla/5.0" {
 		t.Fatalf("unexpected NPM proxy event: %+v", event)
 	}
 	query, _ := event.Payload["query_redacted"].(string)
@@ -21,7 +21,7 @@ func TestParseNPMAccessLogProxyAndStandard(t *testing.T) {
 		t.Fatalf("query was not redacted: %q", query)
 	}
 
-	stdLine := `[11/Dec/2026:10:56:00 +0200] 403 - POST https petcare.if.ua "/admin/login" [Client 198.51.100.7] [Length 153] [Gzip -] "curl/8.0" "-"`
+	stdLine := `[11/Dec/2026:10:56:00 +0200] 403 - POST https app.example.test "/admin/login" [Client 198.51.100.7] [Length 153] [Gzip -] "curl/8.0" "-"`
 	stdEvent, ok := parseStructuredLogEvent("/mnt/npm-logs/proxy-host-12_access.log", stdLine)
 	if !ok {
 		t.Fatal("expected structured NPM standard access event")
