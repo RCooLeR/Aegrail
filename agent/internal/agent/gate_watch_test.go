@@ -79,3 +79,44 @@ func TestScanGateEventsTailsAndHandlesRotation(t *testing.T) {
 		t.Fatalf("third after rotation = %+v, want queued=1", third)
 	}
 }
+
+func TestScanGateEventsFiltersBySiteID(t *testing.T) {
+	dir := t.TempDir()
+	sinkPath := filepath.Join(dir, "gate-events.jsonl")
+	statePath := filepath.Join(dir, "gate-state.json")
+	queueDir := filepath.Join(dir, "queue")
+
+	rt := NewRuntime(Config{
+		QueueDir: queueDir,
+		Identity: &Identity{
+			HubURL:      "https://hub.example.test",
+			Org:         "acme",
+			Project:     "site",
+			Environment: "prod",
+			Host:        "web-01",
+			AgentID:     "agt-1",
+			QueueDir:    queueDir,
+		},
+	})
+
+	lines := `{"schema":"aegrail.gate.event.v1","time":"2026-12-10T12:00:00Z","site_id":"other.example","event_type":"waf.blocked","action":"blocked","ip":"203.0.113.10","method":"GET","route":"/","status":403,"rule_id":941100,"request_id":"r1"}` + "\n" +
+		`{"schema":"aegrail.gate.event.v1","time":"2026-12-10T12:01:00Z","site_id":"petcare.if.ua","event_type":"waf.blocked","action":"blocked","ip":"203.0.113.11","method":"POST","route":"/wp-login.php","status":403,"rule_id":942100,"request_id":"r2"}` + "\n"
+	if err := os.WriteFile(sinkPath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := rt.ScanGateEvents(context.Background(), GateEventsWatchOptions{
+		Path:      sinkPath,
+		SiteID:    "petcare.if.ua",
+		SiteSlug:  "petcare",
+		StatePath: statePath,
+		App:       "petcare",
+		Service:   "web",
+	})
+	if err != nil {
+		t.Fatalf("ScanGateEvents filtered: %v", err)
+	}
+	if res.Queued != 1 || res.Read != 1 {
+		t.Fatalf("filtered result = %+v, want read=1 queued=1", res)
+	}
+}

@@ -22,6 +22,7 @@ const (
 
 type GateEventsWatchOptions struct {
 	Path      string
+	SiteID    string
 	SiteSlug  string
 	StatePath string
 	NoEvents  bool
@@ -134,6 +135,10 @@ func (r *Runtime) ScanGateEvents(ctx context.Context, options GateEventsWatchOpt
 			if trimmed != "" {
 				var parsed gateSinkLine
 				if json.Unmarshal([]byte(trimmed), &parsed) == nil && parsed.Schema == GateEventSinkSchema && strings.HasPrefix(parsed.EventType, "waf.") {
+					filterSite := strings.TrimSpace(options.SiteID)
+					if filterSite != "" && !strings.EqualFold(strings.TrimSpace(parsed.SiteID), filterSite) {
+						continue
+					}
 					ts := parsed.Time.UTC()
 					if ts.IsZero() {
 						ts = now
@@ -142,13 +147,17 @@ func (r *Runtime) ScanGateEvents(ctx context.Context, options GateEventsWatchOpt
 					if parsed.EventType == "waf.blocked" || parsed.EventType == "waf.lockout" {
 						sev = "high"
 					}
+					evLabels := cloneStringMap(options.Labels)
+					if siteID := strings.TrimSpace(parsed.SiteID); siteID != "" {
+						evLabels["gate_site_id"] = siteID
+					}
 					events = append(events, EnqueueEventInput{
 						EventTime: ts,
 						Type:      parsed.EventType,
 						Target:    firstNonEmptyString(parsed.Route, options.SiteSlug, "gate"),
 						Severity:  sev,
 						Message:   "AegrailGate " + parsed.Action + " request",
-						Labels:    options.Labels,
+						Labels:    evLabels,
 						Payload: map[string]any{
 							"site_id":    parsed.SiteID,
 							"action":     parsed.Action,

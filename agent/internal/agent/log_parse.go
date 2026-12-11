@@ -24,6 +24,7 @@ type structuredLogEvent struct {
 }
 
 var accessLogPattern = regexp.MustCompile(`^(\S+) (\S+) (\S+) \[([^\]]+)\] "([^"]*)" (\d{3}) (\S+)(?: "([^"]*)" "([^"]*)")?.*$`)
+var npmAccessLogPattern = regexp.MustCompile(`^\[([^\]]+)\]\s+(?:\S+\s+.+?\s+)?(\d{3})\s+-\s+(\S+)\s+(\S+)\s+(\S+)\s+"([^"]*)"\s+\[Client\s+([^\]]+)\]\s+\[Length\s+([^\]]+)\]\s+\[Gzip\s+[^\]]*\](?:\s+\[Sent-to\s+[^\]]*\])?\s+"([^"]*)"\s+"([^"]*)"\s*$`)
 var phpFileLinePattern = regexp.MustCompile(`(?i)\bin\s+(.+?)\s+on\s+line\s+(\d+)`)
 var phpColonFileLinePattern = regexp.MustCompile(`(?i)\bin\s+([^'"\s]+):(\d+)(?:\s|$)`)
 
@@ -35,6 +36,9 @@ func parseStructuredLogEvent(path string, line string) (event structuredLogEvent
 		}
 	}()
 	if event, ok := parseAccessLogEvent(path, line); ok {
+		return event, true
+	}
+	if event, ok := parseNPMAccessLogEvent(path, line); ok {
 		return event, true
 	}
 	if event, ok := parsePHPErrorLogEvent(path, line); ok {
@@ -89,6 +93,64 @@ func parseAccessLogEvent(path string, line string) (structuredLogEvent, bool) {
 	}
 	message := fmt.Sprintf("HTTP %d %s %s", status, method, messagePath)
 	remoteAddr := strings.TrimSpace(match[1])
+	if remoteAddr != "" && remoteAddr != "-" {
+		message += " from " + remoteAddr
+	}
+	return structuredLogEvent{
+		Type:      "log.access",
+		Parser:    parser,
+		EventTime: eventTime,
+		Severity:  accessLogSeverity(status),
+		Message:   message,
+		Payload:   payload,
+	}, true
+}
+
+func parseNPMAccessLogEvent(path string, line string) (structuredLogEvent, bool) {
+	match := npmAccessLogPattern.FindStringSubmatch(line)
+	if match == nil {
+		return structuredLogEvent{}, false
+	}
+	status, err := strconv.Atoi(match[2])
+	if err != nil {
+		return structuredLogEvent{}, false
+	}
+	eventTime, _ := time.Parse("02/Jan/2006:15:04:05 -0700", match[1])
+	method := strings.ToUpper(strings.TrimSpace(match[3]))
+	scheme := strings.ToLower(strings.TrimSpace(match[4]))
+	host := strings.TrimSpace(match[5])
+	requestPath, redactedQuery, redactedTarget := splitRequestTarget(match[6])
+	remoteAddr := strings.TrimSpace(match[7])
+	parser := accessLogParser(path)
+	payload := map[string]any{
+		"parser":                  parser,
+		"log_kind":                "access",
+		"remote_addr":             remoteAddr,
+		"method":                  method,
+		"scheme":                  scheme,
+		"request_host":            host,
+		"path":                    requestPath,
+		"query_redacted":          redactedQuery,
+		"request_target_redacted": redactedTarget,
+		"status_code":             status,
+	}
+	if !eventTime.IsZero() {
+		payload["event_time"] = eventTime.UTC().Format(time.RFC3339)
+	}
+	if bytes, ok := parseLogBytes(match[8]); ok {
+		payload["response_bytes"] = bytes
+	}
+	if match[9] != "" && match[9] != "-" {
+		payload["user_agent"] = redaction.RedactText(match[9])
+	}
+	if match[10] != "" && match[10] != "-" {
+		payload["referer_redacted"] = redaction.RedactURL(match[10])
+	}
+	messagePath := requestPath
+	if messagePath == "" {
+		messagePath = redactedTarget
+	}
+	message := fmt.Sprintf("HTTP %d %s %s", status, method, messagePath)
 	if remoteAddr != "" && remoteAddr != "-" {
 		message += " from " + remoteAddr
 	}

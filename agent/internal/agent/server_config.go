@@ -75,6 +75,7 @@ type ServerSiteConfig struct {
 type ServerGateEventsConfig struct {
 	Enabled bool   `yaml:"enabled"`
 	Path    string `yaml:"path"`
+	SiteID  string `yaml:"site_id"`
 }
 
 type ServerSurfaceConfig struct {
@@ -285,6 +286,7 @@ func NormalizeServerConfig(config ServerConfig) ServerConfig {
 		site.Surface.Timeout = strings.TrimSpace(site.Surface.Timeout)
 		site.Surface.Schedule = strings.TrimSpace(site.Surface.Schedule)
 		site.GateEvents.Path = expandConfigPath(site.GateEvents.Path)
+		site.GateEvents.SiteID = strings.TrimSpace(site.GateEvents.SiteID)
 		if site.Surface.Enabled && site.Surface.Domain == "" && site.Surface.URL == "" && site.Domain != "" {
 			site.Surface.Domain = site.Domain
 		}
@@ -668,6 +670,7 @@ func (r *Runtime) RunServerConfigScan(ctx context.Context, config ServerConfig, 
 		if site.GateEvents.Enabled && site.GateEvents.Path != "" {
 			gateResult, gateErr := r.ScanGateEvents(ctx, GateEventsWatchOptions{
 				Path:      site.GateEvents.Path,
+				SiteID:    site.GateEvents.SiteID,
 				SiteSlug:  site.Slug,
 				StatePath: siteStatePath(config, site, "gate-events.json"),
 				NoEvents:  bootstrap,
@@ -779,7 +782,7 @@ func isAbsoluteConfigPath(value string) bool {
 
 func isKnownSiteKind(kind string) bool {
 	switch normalizeSiteKind(kind) {
-	case "wordpress", "wordpress-multisite", "woocommerce", "prestashop", "generic-php", "mautic", "yii2-rbac", "laravel", "static", "react", "nodejs":
+	case "wordpress", "wordpress-multisite", "woocommerce", "prestashop", "generic-php", "mautic", "yii2-rbac", "laravel", "static", "react", "nodejs", "pressprout", "go":
 		return true
 	default:
 		return false

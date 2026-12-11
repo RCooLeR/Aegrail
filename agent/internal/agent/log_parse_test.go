@@ -7,6 +7,30 @@ import (
 	"time"
 )
 
+func TestParseNPMAccessLogProxyAndStandard(t *testing.T) {
+	proxyLine := `[11/Dec/2026:10:55:12 +0200] - 200 200 - GET https petcare.if.ua "/articles?token=secret&page=2" [Client 203.0.113.10] [Length 4321] [Gzip 3.12] [Sent-to petcare-site] "Mozilla/5.0" "https://google.com/?session=xyz"`
+	event, ok := parseStructuredLogEvent("/mnt/npm-logs/proxy-host-12_access.log", proxyLine)
+	if !ok {
+		t.Fatal("expected structured NPM proxy access event")
+	}
+	if event.Type != "log.access" || event.Payload["request_host"] != "petcare.if.ua" || event.Payload["remote_addr"] != "203.0.113.10" || event.Payload["status_code"] != 200 || event.Payload["method"] != "GET" || event.Payload["scheme"] != "https" || event.Payload["path"] != "/articles" || event.Payload["user_agent"] != "Mozilla/5.0" {
+		t.Fatalf("unexpected NPM proxy event: %+v", event)
+	}
+	query, _ := event.Payload["query_redacted"].(string)
+	if strings.Contains(query, "secret") || !strings.Contains(query, "%5BREDACTED%5D") {
+		t.Fatalf("query was not redacted: %q", query)
+	}
+
+	stdLine := `[11/Dec/2026:10:56:00 +0200] 403 - POST https petcare.if.ua "/admin/login" [Client 198.51.100.7] [Length 153] [Gzip -] "curl/8.0" "-"`
+	stdEvent, ok := parseStructuredLogEvent("/mnt/npm-logs/proxy-host-12_access.log", stdLine)
+	if !ok {
+		t.Fatal("expected structured NPM standard access event")
+	}
+	if stdEvent.Payload["status_code"] != 403 || stdEvent.Payload["remote_addr"] != "198.51.100.7" || stdEvent.Payload["method"] != "POST" {
+		t.Fatalf("unexpected NPM standard event: %+v", stdEvent)
+	}
+}
+
 func TestParseNginxCombinedAccessLog(t *testing.T) {
 	event, ok := parseStructuredLogEvent("/var/log/nginx/access.log", `203.0.113.10 - admin [12/May/2026:09:10:11 +0000] "GET /wp-login.php?token=super-secret&ok=1 HTTP/1.1" 500 42 "https://example.test/start?session=abc" "curl/8.0"`)
 	if !ok {
