@@ -11,6 +11,7 @@ import {
 } from "../model/traffic";
 import { dashboardLocale, formatBytes, formatCount } from "../utils/formatting";
 import { formatRelative } from "../utils/time";
+import { LiveTrafficPanel } from "../components/LiveTrafficPanel";
 import { TrafficIPDetailPanel, TrafficUserAgentDetailPanel } from "../components/TrafficDetailPanel";
 import { TrafficTimeframeSelect } from "../components/TrafficTimeframeSelect";
 import { EmptyState, InlineAlert, LoadingBlock, MetricCard, Panel, ResponsiveTable, StatusPill } from "../components/common";
@@ -21,12 +22,14 @@ type SelectedIP = { instance: InstanceModel; row: AggregatedTrafficIP };
 type SelectedUserAgent = { instance: InstanceModel; row: AggregatedTrafficUserAgent };
 
 export function TrafficPage({
+  active,
   canManagePolicy,
   data,
   error,
   ipDetail,
   ipDetailError,
   ipDetailLoading,
+  isNodeFiltered,
   loading,
   onCloseIP,
   onCloseUserAgent,
@@ -36,17 +39,20 @@ export function TrafficPage({
   onUserAgent,
   policyLoading,
   query,
+  targets,
   timeframe,
   userAgentDetail,
   userAgentDetailError,
   userAgentDetailLoading
 }: {
+  active: boolean;
   canManagePolicy: boolean;
   data: TrafficScopeData[];
   error: string;
   ipDetail: TrafficIPDetailState | null;
   ipDetailError: string;
   ipDetailLoading: boolean;
+  isNodeFiltered: boolean;
   loading: boolean;
   onCloseIP: () => void;
   onCloseUserAgent: () => void;
@@ -56,6 +62,7 @@ export function TrafficPage({
   onUserAgent: (instance: InstanceModel, hash: string) => Promise<void>;
   policyLoading: boolean;
   query: string;
+  targets: InstanceModel[];
   timeframe: TrafficTimeframe;
   userAgentDetail: TrafficUserAgentDetailState | null;
   userAgentDetailError: string;
@@ -77,6 +84,28 @@ export function TrafficPage({
     setSelectedUserAgent(null);
     setSelectedIP({ instance, row });
     void onIP(instance, row.ip);
+  }
+
+  function selectLiveIP(instance: InstanceModel, ip: string) {
+    const existing = traffic.top_ips.find((item) => item.ip === ip);
+    if (existing) {
+      selectIP(existing, instance);
+      return;
+    }
+    const syntheticRow: AggregatedTrafficIP = {
+      blocked: false,
+      error_requests: 0,
+      first_seen: "",
+      ip,
+      last_seen: "",
+      manual_policy: "neutral",
+      origins: [{ instance, requests: 1 }],
+      provider_verified: false,
+      requests: 1,
+      total_bytes: 0,
+      trusted: false
+    };
+    selectIP(syntheticRow, instance);
   }
 
   function selectUserAgent(row: AggregatedTrafficUserAgent, instance = row.origins[0]?.instance) {
@@ -103,6 +132,17 @@ export function TrafficPage({
       <div className="hd"><TrafficTimeframeSelect loading={loading} onChange={onTimeframe} value={timeframe} /></div>
       {error && <InlineAlert message={error} />}
       {loading && data.length === 0 && <LoadingBlock title={`Loading traffic from the ${trafficTimeframeLabel(timeframe).toLowerCase()}`} />}
+      <LiveTrafficPanel
+        active={active}
+        canManagePolicy={canManagePolicy}
+        isNodeFiltered={isNodeFiltered}
+        onInspectIP={selectLiveIP}
+        onPolicy={onPolicy}
+        policyLoading={policyLoading}
+        query={query}
+        targets={targets}
+        timeframe={timeframe}
+      />
       <section className="g4" aria-label="Traffic summary">
         <MetricCard
           label="Requests"

@@ -11,7 +11,7 @@ import type {
   TrafficUserAgentDetail
 } from "../types";
 
-export type ViewKey = "overview" | "nodes" | "issues" | "issue" | "signals" | "traffic" | "bots" | "browser" | "deployments" | "settings";
+export type ViewKey = "overview" | "nodes" | "issues" | "issue" | "signals" | "traffic" | "bots" | "rules" | "browser" | "deployments" | "settings";
 
 export type ActionState = {
   actor: string;

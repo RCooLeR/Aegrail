@@ -22,7 +22,8 @@ export const navGroups: Array<{ label?: string; items: NavEntry[] }> = [
     label: "Traffic",
     items: [
       { key: "traffic", label: "Traffic", icon: "chart" },
-      { key: "bots", label: "Bots and crawlers", icon: "crosshair" }
+      { key: "bots", label: "Bots and crawlers", icon: "crosshair" },
+      { key: "rules", label: "Rules & blocks", icon: "shield" }
     ]
   },
   {

@@ -235,8 +235,18 @@ export function signalTypeLabel(event: TimelineEvent) {
   return titleCase(type.replace(/[._-]/g, " "));
 }
 
+export function nodeSubtitle(instance: InstanceModel) {
+  return `${environmentLabel(instance.environmentName)} · ${appKindLabel(instance.appKind)}`;
+}
+
 export function nodeLabel(instance: InstanceModel) {
-  return `${environmentLabel(instance.environmentName)} ${appKindLabel(instance.appKind)}`.trim();
+  const name = instance.appName.trim();
+  const normalized = name.toLowerCase();
+  const env = environmentLabel(instance.environmentName);
+  if (name && normalized !== "main-web" && normalized !== "main web") {
+    return env && env !== "production" ? `${name} (${env})` : name;
+  }
+  return `${env} ${appKindLabel(instance.appKind)}`.trim();
 }
 
 export function issueStatusLabel(status: string, reason = "") {
@@ -312,8 +322,9 @@ export function viewSubtitle(view: ViewKey, filters: FilterState, estate: Estate
     case "nodes": return "Monitored runtime targets";
     case "issues": return "Working queue";
     case "issue": return "Issue investigation";
-    case "traffic": return "Requests, clients, paths and network context";
+    case "traffic": return "Live requests, clients, paths and network context";
     case "bots": return "Bots, crawlers and automated clients";
+    case "rules": return "IP blocks, allowlists, detection rule overrides and maintenance windows";
     case "signals": return "Raw events for investigation";
     case "browser": return "Scripts the browser collector found on monitored pages, and the ones you allowed";
     case "deployments": return "Release markers and rollout context";
@@ -414,6 +425,9 @@ function appKindLabel(kind: string) {
     case "static": return "Static site";
     case "react": return "React";
     case "nodejs": return "Node.js";
+    case "pressprout": return "Pressprout";
+    case "go": return "Go";
+    case "generic-php": return "Generic PHP";
     default: return titleCase(kind || "app");
   }
 }

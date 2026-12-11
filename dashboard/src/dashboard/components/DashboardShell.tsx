@@ -137,7 +137,7 @@ export function DashboardShell({
           />
         )}
 
-        {view !== "settings" && view !== "issue" && (
+        {view !== "settings" && view !== "issue" && view !== "rules" && (
           <GlobalFilters
             allSites={allSites}
             estate={estate}

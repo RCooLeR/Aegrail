@@ -14,6 +14,7 @@ const IssueDetailPage = lazy(() => import("./dashboard/pages/IssueDetailPage").t
 const IssuesPage = lazy(() => import("./dashboard/pages/IssuesPage").then(({ IssuesPage }) => ({ default: IssuesPage })));
 const NodesPage = lazy(() => import("./dashboard/pages/NodesPage").then(({ NodesPage }) => ({ default: NodesPage })));
 const OverviewPage = lazy(() => import("./dashboard/pages/OverviewPage").then(({ OverviewPage }) => ({ default: OverviewPage })));
+const RulesPage = lazy(() => import("./dashboard/pages/RulesPage").then(({ RulesPage }) => ({ default: RulesPage })));
 const SettingsPage = lazy(() => import("./dashboard/pages/SettingsPage").then(({ SettingsPage }) => ({ default: SettingsPage })));
 const SignalsPage = lazy(() => import("./dashboard/pages/SignalsPage").then(({ SignalsPage }) => ({ default: SignalsPage })));
 const TrafficPage = lazy(() => import("./dashboard/pages/TrafficPage").then(({ TrafficPage }) => ({ default: TrafficPage })));
@@ -174,12 +175,14 @@ export default function App() {
           <Activity mode={dashboard.view === "traffic" ? "visible" : "hidden"}>
             <TrafficPage
               key={`traffic:${dashboard.trafficTargetSignature}:${dashboard.trafficTimeframe}`}
+              active={dashboard.view === "traffic"}
               canManagePolicy={["owner", "admin", "operator"].includes(dashboard.auth?.user?.access_level ?? "")}
               data={dashboard.trafficScopes}
               error={dashboard.trafficError}
               ipDetail={dashboard.trafficIPDetail}
               ipDetailError={dashboard.trafficIPDetailError}
               ipDetailLoading={dashboard.trafficIPDetailLoading}
+              isNodeFiltered={dashboard.filters.node !== "all"}
               loading={dashboard.trafficLoading}
               onCloseIP={dashboard.closeTrafficIPDetail}
               onCloseUserAgent={dashboard.closeTrafficUserAgentDetail}
@@ -189,6 +192,7 @@ export default function App() {
               onUserAgent={dashboard.openTrafficUserAgentDetail}
               policyLoading={dashboard.trafficPolicyLoading}
               query={dashboard.deferredQuery}
+              targets={dashboard.trafficTargets}
               timeframe={dashboard.trafficTimeframe}
               userAgentDetail={dashboard.trafficUserAgentDetail}
               userAgentDetailError={dashboard.trafficUserAgentDetailError}
@@ -211,6 +215,18 @@ export default function App() {
               onUserAgent={dashboard.openTrafficUserAgentDetail}
               query={dashboard.deferredQuery}
               timeframe={dashboard.trafficTimeframe}
+            />
+          </Activity>
+        )}
+        {hasVisited("rules") && (
+          <Activity mode={dashboard.view === "rules" ? "visible" : "hidden"}>
+            <RulesPage
+              active={dashboard.view === "rules"}
+              canManage={["owner", "admin", "operator"].includes(dashboard.auth?.user?.access_level ?? "")}
+              filters={dashboard.filters}
+              inventory={dashboard.inventory}
+              rules={dashboard.rules}
+              scope={dashboard.scope}
             />
           </Activity>
         )}

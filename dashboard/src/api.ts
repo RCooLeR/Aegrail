@@ -12,6 +12,8 @@ import type {
   HubFinding,
   HubFindingSummary,
   HubHealth,
+  HubMaintenanceWindow,
+  HubRuleOverride,
   HubUser,
   InventoryEnvironment,
   InventoryOrganization,
@@ -30,6 +32,7 @@ import type {
   TrafficBotsResponse,
   TrafficIPDetail,
   TrafficIPPolicy,
+  TrafficLiveRequestsResponse,
   TrafficOverview,
   TrafficUserAgentDetail
 } from "./types";
@@ -1002,6 +1005,106 @@ export async function loadTrafficBots(scope: ApiScope, range: TrafficTimeRange, 
     `/api/v1/traffic/bots?${params.toString()}`,
     signal
   );
+}
+
+export async function loadTrafficRequests(
+  scope: ApiScope,
+  range: TrafficTimeRange,
+  options: { action?: string; limit?: number; q?: string; includeApp?: boolean } = {},
+  signal?: AbortSignal
+) {
+  const params = new URLSearchParams(query(scope, options.includeApp ?? true));
+  params.set("since", range.since);
+  params.set("until", range.until);
+  params.set("limit", String(options.limit ?? 100));
+  if (options.action && options.action !== "all") {
+    params.set("action", options.action);
+  }
+  if (options.q?.trim()) {
+    params.set("q", options.q.trim());
+  }
+  return apiGet<TrafficLiveRequestsResponse>(
+    scope,
+    `/api/v1/traffic/requests?${params.toString()}`,
+    signal
+  );
+}
+
+export async function loadTrafficIPPolicies(scope: ApiScope, orgSlug: string, limit = 500) {
+  const params = new URLSearchParams({ limit: String(limit), org: orgSlug });
+  return apiGet<ApiEnvelope<{ policies: TrafficIPPolicy[] }>>(
+    scope,
+    `/api/v1/traffic/ip-policies?${params.toString()}`
+  ).then((body) => body.policies ?? []);
+}
+
+export async function updateOrgTrafficIPPolicy(
+  scope: ApiScope,
+  orgSlug: string,
+  ip: string,
+  policy: "neutral" | "trusted" | "blocked",
+  reason: string
+) {
+  const params = new URLSearchParams({ org: orgSlug });
+  return apiPatch<ApiEnvelope<{ policy: TrafficIPPolicy }>>(
+    scope,
+    `/api/v1/traffic/ips/${encodeURIComponent(ip)}/policy?${params.toString()}`,
+    { policy, reason }
+  ).then((body) => body.policy);
+}
+
+export async function loadRuleOverrides(scope: ApiScope) {
+  return apiGet<ApiEnvelope<{ overrides: HubRuleOverride[] }>>(
+    scope,
+    "/api/v1/rules/overrides"
+  ).then((body) => body.overrides ?? []);
+}
+
+export async function createRuleOverride(
+  scope: ApiScope,
+  input: {
+    action: "mute" | "override_severity";
+    app?: string;
+    environment?: string;
+    expires_at?: string;
+    org?: string;
+    override_severity?: string;
+    project?: string;
+    reason?: string;
+    rule_id: string;
+  }
+) {
+  return apiPost<HubRuleOverride>(scope, "/api/v1/rules/overrides", input);
+}
+
+export async function deleteRuleOverride(scope: ApiScope, id: string) {
+  return apiDelete<{ deleted: boolean }>(scope, `/api/v1/rules/overrides/${encodeURIComponent(id)}`);
+}
+
+export async function loadMaintenanceWindows(scope: ApiScope) {
+  return apiGet<ApiEnvelope<{ windows: HubMaintenanceWindow[] }>>(
+    scope,
+    "/api/v1/maintenance-windows"
+  ).then((body) => body.windows ?? []);
+}
+
+export async function createMaintenanceWindow(
+  scope: ApiScope,
+  input: {
+    app?: string;
+    ends_at: string;
+    environment?: string;
+    label: string;
+    org?: string;
+    project?: string;
+    starts_at: string;
+  }
+) {
+  return apiPost<HubMaintenanceWindow>(scope, "/api/v1/maintenance-windows", input);
+}
+
+export async function deleteMaintenanceWindow(scope: ApiScope, id: string) {
+  return apiDelete<{ deleted: boolean }>(scope, `/api/v1/maintenance-windows/${encodeURIComponent(id)}`);
 }
 
 export async function loadModelAnalysisReportsForFinding(scope: ApiScope, finding: HubFinding) {

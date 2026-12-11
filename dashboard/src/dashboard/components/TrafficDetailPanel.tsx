@@ -88,7 +88,7 @@ export function TrafficIPDetailPanel({
 
             <DetailSection title="Manual policy">
               <p className="note">
-                Only an explicit Trusted policy labels this address as trusted. Policy labels do not suppress findings or enforce network rules.
+                Blocked and trusted policies sync automatically to connected AegrailGate edges for this organization.
               </p>
               <Field label="Reason">
                 {(control) => (

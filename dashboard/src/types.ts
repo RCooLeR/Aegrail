@@ -352,6 +352,77 @@ export type TrafficBotsResponse = {
   truncated?: boolean;
 };
 
+export type TrafficLiveRequest = {
+  event_id: string;
+  event_time: string;
+  event_type: string;
+  app_slug?: string;
+  app_name?: string;
+  host?: string;
+  ip?: string;
+  method?: string;
+  scheme?: string;
+  path?: string;
+  query_redacted?: string;
+  protocol?: string;
+  status_code?: number;
+  response_bytes?: number;
+  request_duration_ms?: number;
+  referer_redacted?: string;
+  user_agent?: string;
+  user_agent_hash?: string;
+  user_agent_family?: string;
+  actor_type?: string;
+  known_actor?: string;
+  is_bot: boolean;
+  is_tool: boolean;
+  remote_is_tor: boolean;
+  manual_policy: "neutral" | "trusted" | "blocked" | string;
+  trusted: boolean;
+  blocked: boolean;
+  recognized_provider?: string;
+  provider_verified: boolean;
+  gate_action: "allowed" | "waf_detected" | "waf_blocked" | "waf_lockout" | string;
+  waf_rule_id?: number;
+  waf_class?: string;
+  request_id?: string;
+};
+
+export type TrafficLiveRequestsResponse = {
+  since: string;
+  until: string;
+  returned: number;
+  requests: TrafficLiveRequest[];
+};
+
+export type HubRuleOverride = {
+  id: string;
+  rule_id: string;
+  org?: string;
+  project?: string;
+  environment?: string;
+  app?: string;
+  action: "mute" | "override_severity" | string;
+  override_severity?: Severity | "";
+  reason?: string;
+  created_by?: string;
+  expires_at?: string;
+  created_at: string;
+};
+
+export type HubMaintenanceWindow = {
+  id: string;
+  org?: string;
+  project?: string;
+  environment?: string;
+  app?: string;
+  label: string;
+  starts_at: string;
+  ends_at: string;
+  created_by?: string;
+  created_at: string;
+};
+
 export type BrowserScript = {
   event_id: string;
   app?: string;

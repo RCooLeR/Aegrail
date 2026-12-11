@@ -66,6 +66,8 @@ const appKindOptions = [
   { value: "static", label: "Static site" },
   { value: "react", label: "React" },
   { value: "nodejs", label: "Node.js" },
+  { value: "pressprout", label: "Pressprout" },
+  { value: "go", label: "Go" },
   { value: "generic-php", label: "Generic PHP" }
 ];
 

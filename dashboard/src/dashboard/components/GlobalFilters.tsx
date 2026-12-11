@@ -18,7 +18,13 @@ export function GlobalFilters({
   onReset: () => void;
 }) {
   const sites = filters.company === "all" ? allSites : allSites.filter((site) => site.companySlug === filters.company);
-  const nodes = filterInstances(estate.instances, { ...filters, site: filters.site, node: "all", severity: "all", query: "" });
+  const nodes = [...filterInstances(estate.instances, { ...filters, site: filters.site, node: "all", severity: "all", query: "" })]
+    .sort((left, right) => nodeLabel(left).localeCompare(nodeLabel(right)));
+  const labelCounts = new Map<string, number>();
+  for (const instance of nodes) {
+    const label = nodeLabel(instance);
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  }
   const active = [filters.company, filters.site, filters.node, filters.severity].some((value) => value !== "all") || filters.query.trim() !== "";
   return (
     <section className="card filters" aria-label="Filters">
@@ -42,7 +48,11 @@ export function GlobalFilters({
         {(control) => (
           <Select {...control} value={filters.node} onChange={(event) => onChange({ node: event.target.value })}>
             <option value="all">All nodes</option>
-            {nodes.map((instance) => <option key={instance.key} value={instance.key}>{nodeLabel(instance)}</option>)}
+            {nodes.map((instance) => {
+              const base = nodeLabel(instance);
+              const text = (labelCounts.get(base) ?? 0) > 1 ? `${base} · ${instance.projectName}` : base;
+              return <option key={instance.key} value={instance.key}>{text}</option>;
+            })}
           </Select>
         )}
       </Field>

@@ -2,7 +2,7 @@ import { Button, Card } from "@rcooler/react-ui";
 import { type ReactNode, useEffect, useState } from "react";
 import type { InstanceModel } from "../../estate";
 import type { CoverageRecord } from "../../types";
-import { findingCountLabel, nodeLabel } from "../model/viewModels";
+import { findingCountLabel, nodeLabel, nodeSubtitle } from "../model/viewModels";
 import type { IssueRow } from "../types";
 import { formatRelative } from "../utils/time";
 import { EmptyState, MiniBlock, Panel, ResponsiveTable, SeverityPill, StatusPill } from "../components/common";
@@ -52,7 +52,7 @@ export function NodesPage({
                 <td>
                   <button className="link-cell" type="button" aria-pressed={selected?.key === instance.key} onClick={(event) => { event.stopPropagation(); setSelectedNodeKey(instance.key); }}>
                     {nodeLabel(instance)}
-                    <small>{instance.appName}</small>
+                    <small>{nodeSubtitle(instance)}</small>
                   </button>
                 </td>
                 <td>{instance.companyName}<small>{instance.projectName}</small></td>
