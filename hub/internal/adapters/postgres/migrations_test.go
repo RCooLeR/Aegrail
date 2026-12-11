@@ -23,8 +23,15 @@ func TestProjectMigrationsParseCleanly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read migration %05d (%s): %v", m.Version, filepath.Base(m.Source), err)
 		}
-		if !strings.Contains(string(raw), "-- +goose Up") {
-			t.Fatalf("migration %05d (%s) is missing '-- +goose Up' annotation", m.Version, filepath.Base(m.Source))
+		text := string(raw)
+		if got := strings.Count(text, "-- +goose Up"); got != 1 {
+			t.Fatalf("migration %05d (%s) has %d '-- +goose Up' annotations, want 1", m.Version, filepath.Base(m.Source), got)
+		}
+		if got := strings.Count(text, "-- +goose Down"); got > 1 {
+			t.Fatalf("migration %05d (%s) has %d '-- +goose Down' annotations, want at most 1", m.Version, filepath.Base(m.Source), got)
+		}
+		if downIdx := strings.Index(text, "-- +goose Down"); downIdx >= 0 && downIdx < strings.Index(text, "-- +goose Up") {
+			t.Fatalf("migration %05d (%s) has '-- +goose Down' before '-- +goose Up'", m.Version, filepath.Base(m.Source))
 		}
 	}
 }

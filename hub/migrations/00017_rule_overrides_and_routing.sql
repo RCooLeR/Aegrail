@@ -16,11 +16,6 @@ CREATE TABLE IF NOT EXISTS hub_rule_overrides (
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- +goose Down
-DROP TABLE IF EXISTS hub_notification_routes;
-DROP TABLE IF EXISTS hub_maintenance_windows;
-DROP TABLE IF EXISTS hub_rule_overrides;
-
 CREATE INDEX IF NOT EXISTS idx_hub_rule_overrides_rule_id
     ON hub_rule_overrides (rule_id, expires_at);
 
