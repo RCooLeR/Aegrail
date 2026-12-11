@@ -3,6 +3,9 @@ package postgres
 import (
 	"context"
 	"errors"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -608,6 +611,242 @@ func (r *TrafficRepository) GetTrafficIPPolicy(ctx context.Context, organization
 		return domain.TrafficIPPolicy{}, false, nil
 	}
 	return item, err == nil, err
+}
+
+func (r *TrafficRepository) ListTrafficRequests(ctx context.Context, filter domain.TrafficLiveRequestsFilter) ([]domain.TrafficLiveRequest, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 250 {
+		limit = 250
+	}
+	searchPattern := ""
+	if trimmed := strings.TrimSpace(filter.Query); trimmed != "" {
+		replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+		searchPattern = "%" + replacer.Replace(trimmed) + "%"
+	}
+
+	items := make([]domain.TrafficLiveRequest, 0, limit)
+	baseArgs := trafficFilterArgs(filter.TrafficFilter)
+
+	includeAccess := filter.Action != "waf" && filter.Action != "waf_detected" && filter.Action != "waf_blocked"
+	if includeAccess {
+		const accessQuery = `
+			SELECT requests.event_id::text, requests.event_time, requests.event_type,
+				coalesce(app.slug::text, ''), coalesce(app.name, ''),
+				requests.request_host, coalesce(host(requests.client_ip), ''),
+				requests.method, requests.scheme, requests.path, requests.query_redacted,
+				requests.protocol, requests.status_code, requests.response_bytes,
+				requests.request_duration_ms, requests.referer_redacted,
+				requests.user_agent, requests.user_agent_hash, requests.ua_family,
+				requests.ua_actor_type, requests.ua_known_actor,
+				requests.ua_is_bot, requests.ua_is_tool, requests.remote_is_tor,
+				coalesce(policy.policy, 'neutral'),
+				coalesce(intel.recognized_provider, ''),
+				coalesce(intel.provider_verified AND intel.lookup_status = 'fresh' AND intel.expires_at > now(), false)
+			FROM hub_access_requests requests
+			LEFT JOIN monitored_apps app ON app.id = requests.app_id
+			LEFT JOIN hub_ip_manual_policies policy
+				ON policy.organization_id = requests.organization_id AND policy.ip = requests.client_ip
+			LEFT JOIN hub_ip_intel intel
+				ON intel.organization_id = requests.organization_id AND intel.ip = requests.client_ip
+			WHERE requests.organization_id = $1 AND requests.project_id = $2 AND requests.environment_id = $3
+				AND ($4::text = '' OR requests.app_id = nullif($4::text, '')::uuid)
+				AND requests.event_time >= $5 AND requests.event_time < $6
+				AND (
+					$7::text = ''
+					OR ($7::text = 'allowed' AND coalesce(requests.status_code, 0) < 400)
+					OR ($7::text = 'errors' AND coalesce(requests.status_code, 0) >= 400)
+					OR ($7::text = 'bots' AND (requests.ua_is_bot OR requests.ua_is_tool OR requests.ua_actor_type = 'malicious'))
+				)
+				AND (
+					$8::text = ''
+					OR coalesce(host(requests.client_ip), '') ILIKE $8 ESCAPE '\'
+					OR requests.request_host ILIKE $8 ESCAPE '\'
+					OR requests.path ILIKE $8 ESCAPE '\'
+					OR requests.user_agent ILIKE $8 ESCAPE '\'
+					OR requests.event_id::text ILIKE $8 ESCAPE '\'
+					OR coalesce(app.name, '') ILIKE $8 ESCAPE '\'
+					OR coalesce(app.slug::text, '') ILIKE $8 ESCAPE '\'
+				)
+			ORDER BY requests.event_time DESC, requests.event_id DESC
+			LIMIT $9
+		`
+		rows, err := r.pool.Query(ctx, accessQuery, append(append([]any{}, baseArgs...), filter.Action, searchPattern, limit)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var item domain.TrafficLiveRequest
+			var statusCode *int
+			var responseBytes *int64
+			var durationMS *float64
+			if err := rows.Scan(
+				&item.EventID,
+				&item.EventTime,
+				&item.EventType,
+				&item.AppSlug,
+				&item.AppName,
+				&item.Host,
+				&item.IP,
+				&item.Method,
+				&item.Scheme,
+				&item.Path,
+				&item.QueryRedacted,
+				&item.Protocol,
+				&statusCode,
+				&responseBytes,
+				&durationMS,
+				&item.RefererRedacted,
+				&item.UserAgent,
+				&item.UserAgentHash,
+				&item.UserAgentFamily,
+				&item.ActorType,
+				&item.KnownActor,
+				&item.IsBot,
+				&item.IsTool,
+				&item.RemoteIsTor,
+				&item.ManualPolicy,
+				&item.RecognizedProvider,
+				&item.ProviderVerified,
+			); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if statusCode != nil {
+				item.StatusCode = *statusCode
+			}
+			if responseBytes != nil {
+				item.ResponseBytes = *responseBytes
+			}
+			item.RequestDurationMS = durationMS
+			item.GateAction = "allowed"
+			item.RequestID = string(item.EventID)
+			item.Trusted = item.ManualPolicy == "trusted"
+			item.Blocked = item.ManualPolicy == "blocked"
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+
+	includeWAF := filter.Action == "" || filter.Action == "waf" || filter.Action == "waf_detected" || filter.Action == "waf_blocked" || filter.Action == "errors"
+	if includeWAF {
+		const wafQuery = `
+			SELECT events.id::text, events.event_time, events.event_type,
+				coalesce(app.slug::text, ''), coalesce(app.name, ''),
+				coalesce(events.payload->>'site_id', ''),
+				coalesce(events.payload->>'ip', ''),
+				coalesce(events.payload->>'method', ''),
+				coalesce(nullif(events.payload->>'route', ''), events.target, ''),
+				coalesce(events.payload->>'status', ''),
+				coalesce(events.payload->>'rule_id', ''),
+				coalesce(events.payload->>'class', ''),
+				coalesce(events.payload->>'request_id', ''),
+				coalesce(events.payload->>'action', ''),
+				coalesce(policy.policy, 'neutral')
+			FROM hub_ingest_events events
+			LEFT JOIN monitored_apps app ON app.id = events.app_id
+			LEFT JOIN hub_ip_manual_policies policy
+				ON policy.organization_id = events.organization_id
+				AND host(policy.ip) = nullif(events.payload->>'ip', '')
+			WHERE events.organization_id = $1 AND events.project_id = $2 AND events.environment_id = $3
+				AND ($4::text = '' OR events.app_id = nullif($4::text, '')::uuid)
+				AND events.event_time >= $5 AND events.event_time < $6
+				AND events.event_type IN ('waf.detected', 'waf.blocked', 'waf.lockout')
+				AND (
+					$7::text IN ('', 'waf')
+					OR ($7::text = 'waf_detected' AND events.event_type = 'waf.detected')
+					OR ($7::text = 'waf_blocked' AND events.event_type IN ('waf.blocked', 'waf.lockout'))
+					OR ($7::text = 'errors' AND (events.event_type IN ('waf.blocked', 'waf.lockout') OR coalesce(events.payload->>'status', '') ~ '^[45][0-9]{2}$'))
+				)
+				AND (
+					$8::text = ''
+					OR coalesce(events.payload->>'ip', '') ILIKE $8 ESCAPE '\'
+					OR coalesce(events.payload->>'site_id', '') ILIKE $8 ESCAPE '\'
+					OR coalesce(events.payload->>'route', '') ILIKE $8 ESCAPE '\'
+					OR coalesce(events.payload->>'request_id', '') ILIKE $8 ESCAPE '\'
+					OR coalesce(events.payload->>'class', '') ILIKE $8 ESCAPE '\'
+					OR events.id::text ILIKE $8 ESCAPE '\'
+					OR coalesce(app.name, '') ILIKE $8 ESCAPE '\'
+					OR coalesce(app.slug::text, '') ILIKE $8 ESCAPE '\'
+				)
+			ORDER BY events.event_time DESC, events.id DESC
+			LIMIT $9
+		`
+		rows, err := r.pool.Query(ctx, wafQuery, append(append([]any{}, baseArgs...), filter.Action, searchPattern, limit)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var item domain.TrafficLiveRequest
+			var statusRaw, ruleIDRaw, wafAction string
+			if err := rows.Scan(
+				&item.EventID,
+				&item.EventTime,
+				&item.EventType,
+				&item.AppSlug,
+				&item.AppName,
+				&item.Host,
+				&item.IP,
+				&item.Method,
+				&item.Path,
+				&statusRaw,
+				&ruleIDRaw,
+				&item.WAFClass,
+				&item.RequestID,
+				&wafAction,
+				&item.ManualPolicy,
+			); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if parsed, err := strconv.Atoi(strings.TrimSpace(statusRaw)); err == nil && parsed > 0 {
+				item.StatusCode = parsed
+			}
+			if parsed, err := strconv.Atoi(strings.TrimSpace(ruleIDRaw)); err == nil && parsed > 0 {
+				item.WAFRuleID = parsed
+			}
+			switch item.EventType {
+			case "waf.blocked":
+				item.GateAction = "waf_blocked"
+			case "waf.lockout":
+				item.GateAction = "waf_lockout"
+			default:
+				if strings.EqualFold(strings.TrimSpace(wafAction), "blocked") {
+					item.GateAction = "waf_blocked"
+				} else {
+					item.GateAction = "waf_detected"
+				}
+			}
+			if item.RequestID == "" {
+				item.RequestID = string(item.EventID)
+			}
+			item.Trusted = item.ManualPolicy == "trusted"
+			item.Blocked = item.ManualPolicy == "blocked"
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].EventTime.Equal(items[j].EventTime) {
+			return items[i].EventTime.After(items[j].EventTime)
+		}
+		return items[i].EventID > items[j].EventID
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
 }
 
 func (r *TrafficRepository) ListTrafficIPPolicies(ctx context.Context, organizationID domain.ID, limit int) ([]domain.TrafficIPPolicy, error) {

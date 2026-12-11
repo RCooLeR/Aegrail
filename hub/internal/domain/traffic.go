@@ -16,6 +16,48 @@ type TrafficFilter struct {
 	Limit int
 }
 
+type TrafficLiveRequestsFilter struct {
+	TrafficFilter
+	Action string
+	Query  string
+}
+
+type TrafficLiveRequest struct {
+	EventID            ID        `json:"event_id"`
+	EventTime          time.Time `json:"event_time"`
+	EventType          string    `json:"event_type"`
+	AppSlug            string    `json:"app_slug,omitempty"`
+	AppName            string    `json:"app_name,omitempty"`
+	Host               string    `json:"host,omitempty"`
+	IP                 string    `json:"ip,omitempty"`
+	Method             string    `json:"method,omitempty"`
+	Scheme             string    `json:"scheme,omitempty"`
+	Path               string    `json:"path,omitempty"`
+	QueryRedacted      string    `json:"query_redacted,omitempty"`
+	Protocol           string    `json:"protocol,omitempty"`
+	StatusCode         int       `json:"status_code,omitempty"`
+	ResponseBytes      int64     `json:"response_bytes,omitempty"`
+	RequestDurationMS  *float64  `json:"request_duration_ms,omitempty"`
+	RefererRedacted    string    `json:"referer_redacted,omitempty"`
+	UserAgent          string    `json:"user_agent,omitempty"`
+	UserAgentHash      string    `json:"user_agent_hash,omitempty"`
+	UserAgentFamily    string    `json:"user_agent_family,omitempty"`
+	ActorType          string    `json:"actor_type,omitempty"`
+	KnownActor         string    `json:"known_actor,omitempty"`
+	IsBot              bool      `json:"is_bot"`
+	IsTool             bool      `json:"is_tool"`
+	RemoteIsTor        bool      `json:"remote_is_tor"`
+	ManualPolicy       string    `json:"manual_policy"`
+	Trusted            bool      `json:"trusted"`
+	Blocked            bool      `json:"blocked"`
+	RecognizedProvider string    `json:"recognized_provider,omitempty"`
+	ProviderVerified   bool      `json:"provider_verified"`
+	GateAction         string    `json:"gate_action"`
+	WAFRuleID          int       `json:"waf_rule_id,omitempty"`
+	WAFClass           string    `json:"waf_class,omitempty"`
+	RequestID          string    `json:"request_id,omitempty"`
+}
+
 type TrafficOverview struct {
 	Since         time.Time `json:"since"`
 	Until         time.Time `json:"until"`

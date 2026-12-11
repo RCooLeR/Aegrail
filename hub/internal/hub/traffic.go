@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rcooler/aegrail/hub/internal/domain"
+	"github.com/rcooler/aegrail/hub/internal/ports"
 	"github.com/rcooler/aegrail/hub/internal/servicefingerprints"
 	"github.com/rcooler/aegrail/hub/internal/useragent"
 )
@@ -22,9 +23,11 @@ const (
 	// bound so arbitrary callers cannot turn the traffic endpoints into
 	// unbounded access-log scans.
 	maximumTrafficWindow = 30 * 24 * time.Hour
-	defaultTrafficLimit  = 25
-	maximumTrafficLimit  = 100
-	trafficDNSLookupTTL  = 24 * time.Hour
+	defaultTrafficLimit         = 25
+	maximumTrafficLimit         = 100
+	defaultTrafficRequestsLimit = 100
+	maximumTrafficRequestsLimit = 250
+	trafficDNSLookupTTL         = 24 * time.Hour
 	trafficDNSErrorTTL   = 15 * time.Minute
 	trafficLocalIPTTL    = 7 * 24 * time.Hour
 )
@@ -47,6 +50,19 @@ type TrafficIPInput struct {
 type TrafficUserAgentInput struct {
 	TrafficQueryInput
 	Hash string
+}
+
+type TrafficLiveRequestsInput struct {
+	TrafficQueryInput
+	Action string
+	Query  string
+}
+
+type TrafficLiveRequestsResult struct {
+	Since    time.Time                   `json:"since"`
+	Until    time.Time                   `json:"until"`
+	Returned int                         `json:"returned"`
+	Requests []domain.TrafficLiveRequest `json:"requests"`
 }
 
 type UpdateTrafficIPPolicyInput struct {
@@ -128,9 +144,19 @@ func (h *Hub) UpdateTrafficIPPolicy(ctx context.Context, input UpdateTrafficIPPo
 	if err := h.requireTraffic(); err != nil {
 		return domain.TrafficIPPolicy{}, err
 	}
-	scope, err := h.resolveTrafficScope(ctx, input.OrganizationSlug, input.ProjectSlug, input.EnvironmentSlug, input.AppSlug)
-	if err != nil {
-		return domain.TrafficIPPolicy{}, err
+	var organizationID domain.ID
+	if strings.TrimSpace(input.ProjectSlug) == "" && strings.TrimSpace(input.EnvironmentSlug) == "" {
+		org, err := h.resolveOrganizationBySlug(ctx, input.OrganizationSlug)
+		if err != nil {
+			return domain.TrafficIPPolicy{}, err
+		}
+		organizationID = org.ID
+	} else {
+		scope, err := h.resolveTrafficScope(ctx, input.OrganizationSlug, input.ProjectSlug, input.EnvironmentSlug, input.AppSlug)
+		if err != nil {
+			return domain.TrafficIPPolicy{}, err
+		}
+		organizationID = scope.OrganizationID
 	}
 	ip, err := normalizeTrafficIP(input.IP)
 	if err != nil {
@@ -153,12 +179,127 @@ func (h *Hub) UpdateTrafficIPPolicy(ctx context.Context, input UpdateTrafficIPPo
 	if actor == "" {
 		actor = "local-owner"
 	}
-	return h.traffic.SaveTrafficIPPolicy(ctx, scope.OrganizationID, domain.TrafficIPPolicy{
+	return h.traffic.SaveTrafficIPPolicy(ctx, organizationID, domain.TrafficIPPolicy{
 		IP:        ip,
 		Policy:    policy,
 		Reason:    reason,
 		UpdatedBy: actor,
 	})
+}
+
+func (h *Hub) ListTrafficIPPolicies(ctx context.Context, organizationSlug string, limit int) ([]domain.TrafficIPPolicy, error) {
+	if err := h.requireTraffic(); err != nil {
+		return nil, err
+	}
+	org, err := h.resolveOrganizationBySlug(ctx, organizationSlug)
+	if err != nil {
+		return nil, err
+	}
+	lister, ok := h.traffic.(ports.TrafficIPPolicyLister)
+	if !ok {
+		return []domain.TrafficIPPolicy{}, nil
+	}
+	if limit <= 0 || limit > 2048 {
+		limit = 500
+	}
+	items, err := lister.ListTrafficIPPolicies(ctx, org.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []domain.TrafficIPPolicy{}
+	}
+	return items, nil
+}
+
+func (h *Hub) ListTrafficRequests(ctx context.Context, input TrafficLiveRequestsInput) (TrafficLiveRequestsResult, error) {
+	queryInput := input.TrafficQueryInput
+	requestedLimit := queryInput.Limit
+	queryInput.Limit = defaultTrafficLimit
+	filter, err := h.resolveTrafficFilter(ctx, queryInput)
+	if err != nil {
+		return TrafficLiveRequestsResult{}, err
+	}
+	if requestedLimit <= 0 {
+		requestedLimit = defaultTrafficRequestsLimit
+	}
+	if requestedLimit > maximumTrafficRequestsLimit {
+		requestedLimit = maximumTrafficRequestsLimit
+	}
+	filter.Limit = requestedLimit
+
+	action := strings.ToLower(strings.TrimSpace(input.Action))
+	switch action {
+	case "", "all":
+		action = ""
+	case "allowed", "waf", "waf_detected", "waf_blocked", "errors", "bots":
+	default:
+		return TrafficLiveRequestsResult{}, fmt.Errorf("unsupported traffic action filter %q", input.Action)
+	}
+	searchQuery := strings.TrimSpace(input.Query)
+	if len(searchQuery) > 200 {
+		searchQuery = searchQuery[:200]
+	}
+
+	lister, ok := h.traffic.(ports.TrafficRequestLister)
+	if !ok {
+		return TrafficLiveRequestsResult{
+			Since:    filter.Since,
+			Until:    filter.Until,
+			Returned: 0,
+			Requests: []domain.TrafficLiveRequest{},
+		}, nil
+	}
+	items, err := lister.ListTrafficRequests(ctx, domain.TrafficLiveRequestsFilter{
+		TrafficFilter: filter,
+		Action:        action,
+		Query:         searchQuery,
+	})
+	if err != nil {
+		return TrafficLiveRequestsResult{}, err
+	}
+	if items == nil {
+		items = []domain.TrafficLiveRequest{}
+	}
+	for index := range items {
+		if items[index].UserAgent != "" {
+			analysis := useragent.Analyze(items[index].UserAgent, 1)
+			items[index].UserAgentFamily = analysis.Family
+			items[index].ActorType = analysis.ActorType
+			items[index].KnownActor = analysis.KnownActor
+			items[index].IsBot = analysis.IsBot
+			items[index].IsTool = analysis.IsTool
+		}
+		if items[index].ManualPolicy == "" {
+			items[index].ManualPolicy = "neutral"
+		}
+		items[index].Trusted = items[index].ManualPolicy == "trusted"
+		items[index].Blocked = items[index].ManualPolicy == "blocked"
+	}
+	return TrafficLiveRequestsResult{
+		Since:    filter.Since,
+		Until:    filter.Until,
+		Returned: len(items),
+		Requests: items,
+	}, nil
+}
+
+func (h *Hub) resolveOrganizationBySlug(ctx context.Context, organizationSlug string) (domain.Organization, error) {
+	if err := h.requireInventory(); err != nil {
+		return domain.Organization{}, err
+	}
+	slug := strings.TrimSpace(organizationSlug)
+	if slug == "" {
+		return domain.Organization{}, errors.New("organization slug is required")
+	}
+	org, found, err := h.inventory.FindOrganizationBySlug(ctx, slug)
+	if err != nil {
+		return domain.Organization{}, err
+	}
+	if !found {
+		return domain.Organization{}, fmt.Errorf("%w: organization %q not found", ErrHubNotFound, slug)
+	}
+	return org, nil
 }
 
 func (h *Hub) GetTrafficUserAgentDetail(ctx context.Context, input TrafficUserAgentInput) (domain.TrafficUserAgentDetail, error) {

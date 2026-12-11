@@ -149,14 +149,100 @@ func TestHubRouterUpdatesTrafficIPPolicy(t *testing.T) {
 	}
 }
 
+func TestHubRouterListsTrafficRequestsAndOrgIPPolicies(t *testing.T) {
+	inventory := newHTTPTestInventoryRepository()
+	traffic := newHTTPTestTrafficRepository()
+	traffic.liveRequests = []domain.TrafficLiveRequest{
+		{
+			EventID:    "evt-1",
+			EventTime:  time.Date(2026, 8, 4, 9, 59, 0, 0, time.UTC),
+			EventType:  "log.access",
+			AppSlug:    "main-web",
+			AppName:    "aegrail.com",
+			Host:       "aegrail.com",
+			IP:         "203.0.113.9",
+			Method:     "GET",
+			Path:       "/robots.txt",
+			StatusCode: 200,
+			UserAgent:  "Googlebot/2.1",
+			GateAction: "allowed",
+		},
+	}
+	traffic.policies = []domain.TrafficIPPolicy{
+		{IP: "203.0.113.9", Policy: "blocked", Reason: "scanner"},
+	}
+	router := NewHubRouter(
+		domain.AppMeta{Name: "Aegrail", Binary: "aegrail", Version: "test"},
+		hubapp.New(hubapp.Dependencies{Inventory: inventory, Traffic: traffic}),
+		HubOptions{},
+	)
+
+	// 1. List live requests
+	reqRes := httptest.NewRecorder()
+	router.ServeHTTP(reqRes, httptest.NewRequest(
+		http.MethodGet,
+		"/api/v1/traffic/requests?org=acme&project=customer-site&environment=production&action=allowed&q=robots&limit=150",
+		nil,
+	))
+	if reqRes.Code != http.StatusOK {
+		t.Fatalf("requests status = %d body = %s", reqRes.Code, reqRes.Body.String())
+	}
+	var reqBody struct {
+		Returned int                         `json:"returned"`
+		Requests []domain.TrafficLiveRequest `json:"requests"`
+	}
+	if err := json.NewDecoder(reqRes.Body).Decode(&reqBody); err != nil {
+		t.Fatalf("decode requests: %v", err)
+	}
+	if reqBody.Returned != 1 || len(reqBody.Requests) != 1 || reqBody.Requests[0].Path != "/robots.txt" {
+		t.Fatalf("requests body = %#v", reqBody)
+	}
+	if traffic.lastLiveFilter.Action != "allowed" || traffic.lastLiveFilter.Query != "robots" || traffic.lastLiveFilter.Limit != 150 {
+		t.Fatalf("live filter = %#v", traffic.lastLiveFilter)
+	}
+
+	// 2. List org IP policies
+	polRes := httptest.NewRecorder()
+	router.ServeHTTP(polRes, httptest.NewRequest(http.MethodGet, "/api/v1/traffic/ip-policies?org=acme", nil))
+	if polRes.Code != http.StatusOK {
+		t.Fatalf("ip-policies status = %d body = %s", polRes.Code, polRes.Body.String())
+	}
+	var polBody struct {
+		Policies []domain.TrafficIPPolicy `json:"policies"`
+	}
+	if err := json.NewDecoder(polRes.Body).Decode(&polBody); err != nil {
+		t.Fatalf("decode policies: %v", err)
+	}
+	if len(polBody.Policies) != 1 || polBody.Policies[0].IP != "203.0.113.9" || polBody.Policies[0].Policy != "blocked" {
+		t.Fatalf("policies = %#v", polBody.Policies)
+	}
+
+	// 3. Org-only IP policy update (used by Rules & Blocks UI)
+	patchRes := httptest.NewRecorder()
+	router.ServeHTTP(patchRes, httptest.NewRequest(
+		http.MethodPatch,
+		"/api/v1/traffic/ips/198.51.100.7/policy?org=acme",
+		bytes.NewBufferString(`{"policy":"blocked","reason":"manual block"}`),
+	))
+	if patchRes.Code != http.StatusOK {
+		t.Fatalf("org-only policy patch status = %d body = %s", patchRes.Code, patchRes.Body.String())
+	}
+	if traffic.savedPolicyOrganizationID != inventory.org.ID || traffic.savedPolicy.IP != "198.51.100.7" || traffic.savedPolicy.Policy != "blocked" {
+		t.Fatalf("saved org-only policy = %#v", traffic.savedPolicy)
+	}
+}
+
 type httpTestTrafficRepository struct {
 	lastFilter                domain.TrafficFilter
+	lastLiveFilter            domain.TrafficLiveRequestsFilter
 	lastIP                    string
 	queryCalls                int
 	savedPolicyOrganizationID domain.ID
 	savedPolicy               domain.TrafficIPPolicy
 	intel                     domain.TrafficIPIntel
 	botsPage                  domain.TrafficBotsPage
+	liveRequests              []domain.TrafficLiveRequest
+	policies                  []domain.TrafficIPPolicy
 }
 
 func newHTTPTestTrafficRepository() *httpTestTrafficRepository {
@@ -222,4 +308,14 @@ func (r *httpTestTrafficRepository) SaveTrafficIPPolicy(_ context.Context, organ
 	r.savedPolicyOrganizationID = organizationID
 	r.savedPolicy = policy
 	return policy, nil
+}
+
+func (r *httpTestTrafficRepository) ListTrafficIPPolicies(_ context.Context, _ domain.ID, _ int) ([]domain.TrafficIPPolicy, error) {
+	return r.policies, nil
+}
+
+func (r *httpTestTrafficRepository) ListTrafficRequests(_ context.Context, filter domain.TrafficLiveRequestsFilter) ([]domain.TrafficLiveRequest, error) {
+	r.lastLiveFilter = filter
+	r.queryCalls++
+	return r.liveRequests, nil
 }

@@ -156,6 +156,77 @@ func listTrafficBotsHandler(hub *hubapp.Hub) http.HandlerFunc {
 	}
 }
 
+func listTrafficRequestsHandler(hub *hubapp.Hub) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if hub == nil {
+			writeError(w, http.StatusServiceUnavailable, "hub is not configured")
+			return
+		}
+		limit, err := parseQueryLimit(r, defaultTrafficRequestsHTTPQueryLimit)
+		if err != nil {
+			writeHubError(w, err)
+			return
+		}
+		since, err := parseQueryTime(r.URL.Query().Get("since"), "since")
+		if err != nil {
+			writeHubError(w, err)
+			return
+		}
+		until, err := parseQueryTime(r.URL.Query().Get("until"), "until")
+		if err != nil {
+			writeHubError(w, err)
+			return
+		}
+		result, err := hub.ListTrafficRequests(r.Context(), hubapp.TrafficLiveRequestsInput{
+			TrafficQueryInput: hubapp.TrafficQueryInput{
+				OrganizationSlug: r.URL.Query().Get("org"),
+				ProjectSlug:      r.URL.Query().Get("project"),
+				EnvironmentSlug:  r.URL.Query().Get("environment"),
+				AppSlug:          r.URL.Query().Get("app"),
+				Since:            since,
+				Until:            until,
+				Limit:            limit,
+			},
+			Action: r.URL.Query().Get("action"),
+			Query:  r.URL.Query().Get("q"),
+		})
+		if err != nil {
+			writeHubError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"since":    result.Since,
+			"until":    result.Until,
+			"returned": result.Returned,
+			"requests": result.Requests,
+		})
+	}
+}
+
+func listTrafficIPPoliciesHandler(hub *hubapp.Hub) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if hub == nil {
+			writeError(w, http.StatusServiceUnavailable, "hub is not configured")
+			return
+		}
+		limit, err := parseQueryLimit(r, 500)
+		if err != nil {
+			writeHubError(w, err)
+			return
+		}
+		policies, err := hub.ListTrafficIPPolicies(r.Context(), r.URL.Query().Get("org"), limit)
+		if err != nil {
+			writeHubError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"policies": policies,
+		})
+	}
+}
+
+const defaultTrafficRequestsHTTPQueryLimit = 100
+
 func trafficQueryInputFromRequest(r *http.Request) (hubapp.TrafficQueryInput, error) {
 	limit, err := parseQueryLimit(r, defaultTrafficHTTPQueryLimit)
 	if err != nil {

@@ -151,6 +151,8 @@ func NewHubRouter(meta domain.AppMeta, hub *hubapp.Hub, options HubOptions) http
 	router.Get("/api/v1/reports/model-analysis/{id}", withHubAuth(hub, options, "viewer", getModelAnalysisReportHandler(hub)))
 	router.Get("/api/v1/timeline", withHubAuth(hub, options, "viewer", listTimelineHandler(hub)))
 	router.Get("/api/v1/traffic", withHubAuth(hub, options, "viewer", getTrafficHandler(hub)))
+	router.Get("/api/v1/traffic/requests", withHubAuth(hub, options, "viewer", listTrafficRequestsHandler(hub)))
+	router.Get("/api/v1/traffic/ip-policies", withHubAuth(hub, options, "viewer", listTrafficIPPoliciesHandler(hub)))
 	router.Get("/api/v1/traffic/ips/{ip}", withHubAuth(hub, options, "viewer", getTrafficIPHandler(hub)))
 	router.Patch("/api/v1/traffic/ips/{ip}/policy", withHubAuth(hub, options, "operator", updateTrafficIPPolicyHandler(hub)))
 	router.Get("/api/v1/traffic/user-agents/{hash}", withHubAuth(hub, options, "viewer", getTrafficUserAgentHandler(hub)))

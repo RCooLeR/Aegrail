@@ -26,6 +26,12 @@ type TrafficIPPolicyLister interface {
 	ListTrafficIPPolicies(ctx context.Context, organizationID domain.ID, limit int) ([]domain.TrafficIPPolicy, error)
 }
 
+// TrafficRequestLister optionally lists recent live HTTP requests and WAF
+// edge events for the Traffic inspector UI.
+type TrafficRequestLister interface {
+	ListTrafficRequests(ctx context.Context, filter domain.TrafficLiveRequestsFilter) ([]domain.TrafficLiveRequest, error)
+}
+
 // TrafficBackfillRepository is optional. PostgreSQL implements it so a Hub
 // upgraded from a pre-traffic schema can project recent access events through
 // the same typed Go projection and user-agent classifier used by live ingest.
