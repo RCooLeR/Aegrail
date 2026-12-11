@@ -271,7 +271,7 @@ export function LiveTrafficPanel({
                   <option value="allowed">Allowed</option>
                   <option value="waf">WAF / Gate events</option>
                   <option value="waf_detected">WAF Detected</option>
-                  <option value="waf_blocked">WAF Blocked / Lockout</option>
+                  <option value="waf_blocked">WAF Blocked / Rejected</option>
                   <option value="errors">Errors (4xx / 5xx)</option>
                   <option value="bots">Bots &amp; crawlers</option>
                 </Select>
@@ -539,6 +539,8 @@ function formatGateAction(request: TrafficLiveRequest): { label: string; tone: s
   switch (request.gate_action) {
     case "waf_blocked":
       return { label: request.waf_rule_id ? `WAF Blocked #${request.waf_rule_id}` : "WAF Blocked", tone: "critical" };
+    case "waf_rejected":
+      return { label: request.waf_rule_id ? `Rejected #${request.waf_rule_id}` : "Rejected", tone: request.status_code === 403 ? "critical" : "warning" };
     case "waf_lockout":
       return { label: "WAF Lockout", tone: "critical" };
     case "waf_detected":

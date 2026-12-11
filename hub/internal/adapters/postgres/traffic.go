@@ -757,12 +757,12 @@ func (r *TrafficRepository) ListTrafficRequests(ctx context.Context, filter doma
 			WHERE events.organization_id = $1 AND events.project_id = $2 AND events.environment_id = $3
 				AND ($4::text = '' OR events.app_id = nullif($4::text, '')::uuid)
 				AND events.event_time >= $5 AND events.event_time < $6
-				AND events.event_type IN ('waf.detected', 'waf.blocked', 'waf.lockout')
+				AND events.event_type IN ('waf.detected', 'waf.blocked', 'waf.rejected', 'waf.lockout')
 				AND (
 					$7::text IN ('', 'waf')
 					OR ($7::text = 'waf_detected' AND events.event_type = 'waf.detected')
-					OR ($7::text = 'waf_blocked' AND events.event_type IN ('waf.blocked', 'waf.lockout'))
-					OR ($7::text = 'errors' AND (events.event_type IN ('waf.blocked', 'waf.lockout') OR coalesce(events.payload->>'status', '') ~ '^[45][0-9]{2}$'))
+					OR ($7::text = 'waf_blocked' AND events.event_type IN ('waf.blocked', 'waf.rejected', 'waf.lockout'))
+					OR ($7::text = 'errors' AND (events.event_type IN ('waf.blocked', 'waf.rejected', 'waf.lockout') OR coalesce(events.payload->>'status', '') ~ '^[45][0-9]{2}$'))
 				)
 				AND (
 					$8::text = ''
@@ -814,11 +814,15 @@ func (r *TrafficRepository) ListTrafficRequests(ctx context.Context, filter doma
 			switch item.EventType {
 			case "waf.blocked":
 				item.GateAction = "waf_blocked"
+			case "waf.rejected":
+				item.GateAction = "waf_rejected"
 			case "waf.lockout":
 				item.GateAction = "waf_lockout"
 			default:
 				if strings.EqualFold(strings.TrimSpace(wafAction), "blocked") {
 					item.GateAction = "waf_blocked"
+				} else if strings.EqualFold(strings.TrimSpace(wafAction), "rejected") {
+					item.GateAction = "waf_rejected"
 				} else {
 					item.GateAction = "waf_detected"
 				}
