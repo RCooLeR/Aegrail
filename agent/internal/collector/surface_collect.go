@@ -53,10 +53,11 @@ type SurfaceCheckOptions struct {
 	CheckTLS     bool
 	CheckHeaders bool
 	CheckDNS     bool
-	Timeout      time.Duration
-	StatePath    string
-	NoEvents     bool
-	Now          func() time.Time
+	Timeout        time.Duration
+	StatePath      string
+	NoEvents       bool
+	DeferStateSave bool
+	Now            func() time.Time
 	DialTLS      func(ctx context.Context, addr, serverName string) (*tls.ConnectionState, error)
 	HTTPClient   *http.Client
 	LookupHost   func(ctx context.Context, host string) ([]string, error)
@@ -145,6 +146,13 @@ func CollectSurface(ctx context.Context, options SurfaceCheckOptions) (SurfaceCh
 		Domain:    targetDomain,
 		CheckedAt: now,
 	}
+	if hadState {
+		// Retain each component's last successful baseline so a transient
+		// network or probe error never erases drift history.
+		snap.TLS = previous.TLS
+		snap.Headers = previous.Headers
+		snap.DNS = previous.DNS
+	}
 	result := SurfaceCheckResult{
 		Domain:    targetDomain,
 		Baselined: !hadState,
@@ -179,12 +187,21 @@ func CollectSurface(ctx context.Context, options SurfaceCheckOptions) (SurfaceCh
 	if !options.NoEvents {
 		result.Events = diffSurfaceSnapshots(previous, hadState, snap, now)
 	}
-	if strings.TrimSpace(options.StatePath) != "" {
+	if !options.DeferStateSave && strings.TrimSpace(options.StatePath) != "" {
 		if err := saveSurfaceState(options.StatePath, snap); err != nil {
 			return result, err
 		}
 	}
 	return result, nil
+}
+
+// CommitSurfaceState persists a surface check snapshot after its events have
+// been durably queued.
+func CommitSurfaceState(statePath string, snap SurfaceSnapshot) error {
+	if strings.TrimSpace(statePath) == "" {
+		return nil
+	}
+	return saveSurfaceState(statePath, snap)
 }
 
 func resolveSurfaceTarget(rawDomain, rawURL string) (string, string, error) {

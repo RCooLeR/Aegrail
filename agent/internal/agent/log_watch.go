@@ -342,7 +342,7 @@ func (r *Runtime) enqueueLogLineBatches(ctx context.Context, path string, genera
 		event.Labels = mergeStringMaps(event.Labels, options.Labels)
 		demoteRoutineAccessLogEvent(&event)
 		if len(chunk) == 0 {
-			fmt.Fprintf(hasher, "%s\n%d\n", path, generation)
+			fmt.Fprintf(hasher, "%s\n%s\n%s\n%s\n%s\n%d\n", options.Project, options.Environment, options.App, options.Service, path, generation)
 		}
 		fmt.Fprintf(hasher, "%d\n%s\n", line.Offset, line.Text)
 		chunk = append(chunk, event)

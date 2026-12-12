@@ -178,12 +178,21 @@ func (r *Runtime) enqueueWatchEventBatches(ctx context.Context, events []Enqueue
 		end := min(start+maxWatchEventsPerBatch, len(events))
 		chunk := make([]EnqueueEventInput, 0, end-start)
 		hasher := sha256.New()
+		fmt.Fprintf(hasher, "%s\n%s\n%s\n%s\n", options.Project, options.Environment, options.App, options.Service)
 		for _, event := range events[start:end] {
 			event.App = options.App
 			event.Service = options.Service
 			event.Region = options.Region
 			event.Labels = mergeStringMaps(event.Labels, options.Labels)
-			fmt.Fprintf(hasher, "%s\n%s\n%s\n", event.Type, event.Target, event.EventTime.UTC().Format(time.RFC3339Nano))
+			fmt.Fprintf(
+				hasher,
+				"%s\n%s\n%s\n%v\n%v\n",
+				event.Type,
+				event.Target,
+				event.EventTime.UTC().Format(time.RFC3339Nano),
+				event.Payload["sha256"],
+				event.Payload["size_bytes"],
+			)
 			chunk = append(chunk, event)
 		}
 		batchID := "file-" + hex.EncodeToString(hasher.Sum(nil))[:24]

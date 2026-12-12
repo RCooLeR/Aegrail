@@ -104,6 +104,13 @@ func (r *IngestRepository) SaveIngestBatch(ctx context.Context, batch domain.Ing
 		if err != nil {
 			return domain.IngestBatch{}, nil, false, err
 		}
+		if existingBatch.OrganizationID != batch.OrganizationID ||
+			existingBatch.ProjectID != batch.ProjectID ||
+			existingBatch.EnvironmentID != batch.EnvironmentID ||
+			existingBatch.AppID != batch.AppID ||
+			(batch.BodySHA256 != "" && existingBatch.BodySHA256 != "" && existingBatch.BodySHA256 != batch.BodySHA256) {
+			return domain.IngestBatch{}, nil, false, fmt.Errorf("ingest batch external_id %q conflicts with an existing batch for a different scope or payload", batch.ExternalID)
+		}
 		if err := projectTrafficRequests(ctx, tx, existingEvents); err != nil {
 			return domain.IngestBatch{}, nil, false, err
 		}

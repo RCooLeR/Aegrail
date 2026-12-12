@@ -118,3 +118,46 @@ func TestCollectSurfaceDetectsTLSHeadersAndDNSDrift(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectSurfacePreservesBaselineAcrossTransientError(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	statePath := filepath.Join(t.TempDir(), "surface.json")
+	cert1 := makeTestCertificate(t, "example.test", "Let's Encrypt", now.Add(60*24*time.Hour))
+	cert2 := makeTestCertificate(t, "example.test", "Other CA", now.Add(60*24*time.Hour))
+
+	run := func(dial func(context.Context, string, string) (*tls.ConnectionState, error)) SurfaceCheckResult {
+		t.Helper()
+		res, err := CollectSurface(context.Background(), SurfaceCheckOptions{
+			Domain:   "example.test",
+			CheckTLS: true,
+			StatePath: statePath,
+			Now:      func() time.Time { return now },
+			DialTLS:  dial,
+		})
+		if err != nil {
+			t.Fatalf("CollectSurface: %v", err)
+		}
+		return res
+	}
+
+	// Pass 1: establish baseline with cert1.
+	run(func(_ context.Context, _, _ string) (*tls.ConnectionState, error) {
+		return &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert1}}, nil
+	})
+
+	// Pass 2: transient TLS dial failure must NOT erase cert1 baseline.
+	failed := run(func(_ context.Context, _, _ string) (*tls.ConnectionState, error) {
+		return nil, net.ErrClosed
+	})
+	if len(failed.Warnings) == 0 || failed.Snapshot.TLS == nil {
+		t.Fatalf("expected warning and preserved TLS baseline, got warnings=%v tls=%+v", failed.Warnings, failed.Snapshot.TLS)
+	}
+
+	// Pass 3: cert2 appears -> change event MUST be emitted against cert1.
+	third := run(func(_ context.Context, _, _ string) (*tls.ConnectionState, error) {
+		return &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert2}}, nil
+	})
+	if len(third.Events) != 1 || third.Events[0].Type != "surface.tls.changed" {
+		t.Fatalf("expected 1 surface.tls.changed event after transient failure, got %+v", third.Events)
+	}
+}

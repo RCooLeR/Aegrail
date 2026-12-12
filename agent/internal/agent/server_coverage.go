@@ -52,14 +52,25 @@ type ServerConfigCoverageSite struct {
 }
 
 type ServerConfigCoverageDetail struct {
-	Enabled    bool                          `json:"enabled"`
-	Level      string                        `json:"level"`
-	Files      ServerConfigCoverageFiles     `json:"files"`
-	Logs       ServerConfigCoverageLogs      `json:"logs"`
-	Databases  ServerConfigCoverageDatabases `json:"databases"`
-	Browser    ServerConfigCoverageBrowser   `json:"browser"`
-	WordPress  ServerConfigCoverageWordPress `json:"wordpress,omitempty"`
-	Collectors []string                      `json:"collectors"`
+	Enabled    bool                            `json:"enabled"`
+	Level      string                          `json:"level"`
+	Files      ServerConfigCoverageFiles       `json:"files"`
+	Logs       ServerConfigCoverageLogs        `json:"logs"`
+	Databases  ServerConfigCoverageDatabases   `json:"databases"`
+	Browser    ServerConfigCoverageBrowser     `json:"browser"`
+	GateEvents ServerConfigCoverageGateEvents  `json:"gate_events,omitempty"`
+	Surface    ServerConfigCoverageSurface     `json:"surface,omitempty"`
+	WordPress  ServerConfigCoverageWordPress   `json:"wordpress,omitempty"`
+	Collectors []string                        `json:"collectors"`
+}
+
+type ServerConfigCoverageGateEvents struct {
+	Enabled bool   `json:"enabled"`
+	SiteID  string `json:"site_id,omitempty"`
+}
+
+type ServerConfigCoverageSurface struct {
+	Enabled bool `json:"enabled"`
 }
 
 type ServerConfigCoverageFiles struct {
@@ -253,8 +264,15 @@ func serverConfigCoverageDetail(site ServerSiteConfig) ServerConfigCoverageDetai
 		MaxPages:       site.BrowserCrawl.MaxPages,
 		URLs:           len(site.BrowserCrawl.URLs),
 	}
-	collectors := enabledCoverageCollectors(files, logs, databases, browser)
-	level := coverageLevel(files.Enabled, logs.Enabled, databases.Enabled, browser.Enabled)
+	gateEvents := ServerConfigCoverageGateEvents{
+		Enabled: site.GateEvents.Enabled && strings.TrimSpace(site.GateEvents.Path) != "",
+		SiteID:  strings.TrimSpace(site.GateEvents.SiteID),
+	}
+	surface := ServerConfigCoverageSurface{
+		Enabled: site.Surface.Enabled && (strings.TrimSpace(site.Surface.Domain) != "" || strings.TrimSpace(site.Surface.URL) != ""),
+	}
+	collectors := enabledCoverageCollectors(files, logs, databases, browser, gateEvents, surface)
+	level := coverageLevel(files.Enabled, logs.Enabled, databases.Enabled, browser.Enabled, gateEvents.Enabled, surface.Enabled)
 	if !coverageEnabled {
 		level = "disabled"
 	}
@@ -265,6 +283,8 @@ func serverConfigCoverageDetail(site ServerSiteConfig) ServerConfigCoverageDetai
 		Logs:       logs,
 		Databases:  databases,
 		Browser:    browser,
+		GateEvents: gateEvents,
+		Surface:    surface,
 		WordPress:  ServerConfigCoverageWordPress{Multisite: site.WordPress.Multisite, NetworkSites: len(site.WordPress.NetworkSites)},
 		Collectors: collectors,
 	}
@@ -345,7 +365,14 @@ func fileIgnoreRisk(rel string) string {
 	return "medium"
 }
 
-func enabledCoverageCollectors(files ServerConfigCoverageFiles, logs ServerConfigCoverageLogs, databases ServerConfigCoverageDatabases, browser ServerConfigCoverageBrowser) []string {
+func enabledCoverageCollectors(
+	files ServerConfigCoverageFiles,
+	logs ServerConfigCoverageLogs,
+	databases ServerConfigCoverageDatabases,
+	browser ServerConfigCoverageBrowser,
+	gateEvents ServerConfigCoverageGateEvents,
+	surface ServerConfigCoverageSurface,
+) []string {
 	var collectors []string
 	if files.Enabled {
 		collectors = append(collectors, "files")
@@ -359,12 +386,18 @@ func enabledCoverageCollectors(files ServerConfigCoverageFiles, logs ServerConfi
 	if browser.Enabled {
 		collectors = append(collectors, "browser")
 	}
+	if gateEvents.Enabled {
+		collectors = append(collectors, "gate_events")
+	}
+	if surface.Enabled {
+		collectors = append(collectors, "surface")
+	}
 	return collectors
 }
 
-func coverageLevel(files bool, logs bool, databases bool, browser bool) string {
+func coverageLevel(files bool, logs bool, databases bool, browser bool, gateEvents bool, surface bool) string {
 	count := 0
-	for _, enabled := range []bool{files, logs, databases, browser} {
+	for _, enabled := range []bool{files, logs, databases, browser, gateEvents, surface} {
 		if enabled {
 			count++
 		}

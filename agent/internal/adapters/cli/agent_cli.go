@@ -845,15 +845,17 @@ func runConfiguredSurfaceChecks(ctx context.Context, runtime *agent.Runtime, con
 		checkTLS := site.Surface.CheckTLS == nil || *site.Surface.CheckTLS
 		checkHeaders := site.Surface.CheckHeaders == nil || *site.Surface.CheckHeaders
 		checkDNS := site.Surface.CheckDNS == nil || *site.Surface.CheckDNS
+		statePath := agent.SiteStatePath(config, site, "surface-state.json")
 		res, err := collector.CollectSurface(ctx, collector.SurfaceCheckOptions{
-			Domain:       site.Surface.Domain,
-			URL:          site.Surface.URL,
-			CheckTLS:     checkTLS,
-			CheckHeaders: checkHeaders,
-			CheckDNS:     checkDNS,
-			Timeout:      timeout,
-			StatePath:    agent.SiteStatePath(config, site, "surface-state.json"),
-			NoEvents:     bootstrap,
+			Domain:         site.Surface.Domain,
+			URL:            site.Surface.URL,
+			CheckTLS:       checkTLS,
+			CheckHeaders:   checkHeaders,
+			CheckDNS:       checkDNS,
+			Timeout:        timeout,
+			StatePath:      statePath,
+			NoEvents:       bootstrap,
+			DeferStateSave: true,
 		})
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("site %s surface check: %v", site.Slug, err))
@@ -890,6 +892,10 @@ func runConfiguredSurfaceChecks(ctx context.Context, runtime *agent.Runtime, con
 				continue
 			}
 			queued += len(inputs)
+		}
+		if commitErr := collector.CommitSurfaceState(statePath, res.Snapshot); commitErr != nil {
+			warnings = append(warnings, fmt.Sprintf("site %s surface state save: %v", site.Slug, commitErr))
+			continue
 		}
 		if !bootstrap {
 			_ = touchCollectionState(schedulePath, time.Now().UTC())

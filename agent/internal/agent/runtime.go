@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rcooler/aegrail/agent/internal/domain"
@@ -23,15 +25,19 @@ import (
 )
 
 const (
-	ConfigSchema = "aegrail.agent.config.v1"
-	QueueSchema  = "aegrail.agent.queue.v1"
+	ConfigSchema             = "aegrail.agent.config.v1"
+	QueueSchema              = "aegrail.agent.queue.v1"
+	queueCleanupMinInterval  = 5 * time.Minute
+	defaultDiscardedRetention = 7 * 24 * time.Hour
 )
 
 type Runtime struct {
-	Config       Config
-	client       *http.Client
-	now          func() time.Time
-	torExitCache torExitRuntimeCache
+	Config          Config
+	client          *http.Client
+	now             func() time.Time
+	torExitCache    torExitRuntimeCache
+	cleanupMu       sync.Mutex
+	lastSentCleanup time.Time
 }
 
 type Config struct {
@@ -380,10 +386,25 @@ func (r *Runtime) EnqueueEvents(ctx context.Context, input EnqueueEventsInput) (
 		return QueuedBatch{}, "", err
 	}
 	path := filepath.Join(identity.QueueDir, "pending", safeFilename(batchID)+".json")
-	if _, err := os.Stat(path); err == nil {
-		return batch, path, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return QueuedBatch{}, "", err
+	if existingBytes, readErr := os.ReadFile(path); readErr == nil {
+		if queuedBatchMatchesDestinationAndEvents(existingBytes, batch) {
+			return batch, path, nil
+		}
+		// Distinct destination or content collided on the same batchID: disambiguate
+		// deterministically from the serialized body so neither batch is silently dropped.
+		sum := sha256.Sum256(content)
+		batchID = batchID + "-" + hex.EncodeToString(sum[:])[:12]
+		batch.BatchID = batchID
+		content, err = json.MarshalIndent(batch, "", "  ")
+		if err != nil {
+			return QueuedBatch{}, "", err
+		}
+		path = filepath.Join(identity.QueueDir, "pending", safeFilename(batchID)+".json")
+		if _, statErr := os.Stat(path); statErr == nil {
+			return batch, path, nil
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return QueuedBatch{}, "", readErr
 	}
 	if err := enforcePendingQueueLimit(identity.QueueDir, r.Config.MaxPendingFiles, 1); err != nil {
 		return QueuedBatch{}, "", err
@@ -397,19 +418,75 @@ func (r *Runtime) EnqueueEvents(ctx context.Context, input EnqueueEventsInput) (
 	return batch, path, nil
 }
 
+func queuedBatchMatchesDestinationAndEvents(existingBytes []byte, incoming QueuedBatch) bool {
+	var existing QueuedBatch
+	if err := json.Unmarshal(existingBytes, &existing); err != nil {
+		return false
+	}
+	if existing.Org != incoming.Org ||
+		existing.Project != incoming.Project ||
+		existing.Environment != incoming.Environment ||
+		existing.App != incoming.App ||
+		existing.Service != incoming.Service ||
+		existing.Source != incoming.Source ||
+		len(existing.Events) != len(incoming.Events) {
+		return false
+	}
+	for i := range existing.Events {
+		if existing.Events[i].Type != incoming.Events[i].Type ||
+			existing.Events[i].Target != incoming.Events[i].Target {
+			return false
+		}
+	}
+	return true
+}
+
 func enforcePendingQueueLimit(queueDir string, maxFiles int, incoming int) error {
 	if maxFiles <= 0 || incoming <= 0 {
 		return nil
 	}
 	pendingDir := filepath.Join(queueDir, "pending")
-	discardedDir := filepath.Join(queueDir, "discarded")
-	files, err := queueFiles(pendingDir)
+	entries, err := os.ReadDir(pendingDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if len(files)+incoming <= maxFiles {
+	// Fast path: count .json files without stat or sort when under cap.
+	jsonCount := 0
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
+			jsonCount++
+		}
+	}
+	if jsonCount+incoming <= maxFiles {
 		return nil
 	}
+	type pendingEntry struct {
+		path    string
+		modTime time.Time
+	}
+	files := make([]pendingEntry, 0, jsonCount)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		fullPath := filepath.Join(pendingDir, entry.Name())
+		var modTime time.Time
+		if info, infoErr := entry.Info(); infoErr == nil {
+			modTime = info.ModTime()
+		}
+		files = append(files, pendingEntry{path: fullPath, modTime: modTime})
+	}
+	// Evict genuinely oldest batches first instead of lexicographical filename order.
+	sort.Slice(files, func(i, j int) bool {
+		if !files[i].modTime.Equal(files[j].modTime) {
+			return files[i].modTime.Before(files[j].modTime)
+		}
+		return files[i].path < files[j].path
+	})
+	discardedDir := filepath.Join(queueDir, "discarded")
 	if err := os.MkdirAll(discardedDir, 0o700); err != nil {
 		return err
 	}
@@ -417,9 +494,9 @@ func enforcePendingQueueLimit(queueDir string, maxFiles int, incoming int) error
 	if toDiscard > len(files) {
 		toDiscard = len(files)
 	}
-	for _, path := range files[:toDiscard] {
-		destination := filepath.Join(discardedDir, filepath.Base(path))
-		if err := os.Rename(path, uniquePath(destination)); err != nil {
+	for _, item := range files[:toDiscard] {
+		destination := filepath.Join(discardedDir, filepath.Base(item.path))
+		if err := os.Rename(item.path, uniquePath(destination)); err != nil {
 			return err
 		}
 	}
@@ -532,9 +609,15 @@ const DefaultSendDrainBudget = 2 * time.Minute
 func (r *Runtime) SendQueuedAll(ctx context.Context, limit int, budget time.Duration) (SendResult, error) {
 	total := SendResult{}
 	startedAt := r.now()
+	sendCtx := ctx
+	var cancel context.CancelFunc
+	if budget > 0 {
+		sendCtx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
 	first := true
 	for {
-		result, err := r.SendQueued(ctx, limit)
+		result, err := r.SendQueued(sendCtx, limit)
 		if first {
 			total.PendingBefore = result.PendingBefore
 			first = false
@@ -544,6 +627,9 @@ func (r *Runtime) SendQueuedAll(ctx context.Context, limit int, budget time.Dura
 		total.Errors = append(total.Errors, result.Errors...)
 		total.PendingAfter = result.PendingAfter
 		if err != nil {
+			if budget > 0 && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+				return total, nil
+			}
 			return total, err
 		}
 		if result.PendingAfter == 0 {
@@ -611,7 +697,26 @@ func (r *Runtime) archiveOrDeleteSentBatch(path string, sentDir string) error {
 	if err := os.Rename(path, uniquePath(destination)); err != nil {
 		return err
 	}
-	return cleanupQueueDir(sentDir, r.Config.SentRetention, r.now())
+	now := r.now()
+	r.cleanupMu.Lock()
+	shouldRun := r.lastSentCleanup.IsZero() || now.Sub(r.lastSentCleanup) >= queueCleanupMinInterval
+	if shouldRun {
+		r.lastSentCleanup = now
+	}
+	r.cleanupMu.Unlock()
+	if !shouldRun {
+		return nil
+	}
+	if err := cleanupQueueDir(sentDir, r.Config.SentRetention, now); err != nil {
+		return err
+	}
+	discardedDir := filepath.Join(filepath.Dir(sentDir), "discarded")
+	discardRetention := r.Config.SentRetention
+	if discardRetention < defaultDiscardedRetention {
+		discardRetention = defaultDiscardedRetention
+	}
+	_ = cleanupQueueDir(discardedDir, discardRetention, now)
+	return nil
 }
 
 func (r *Runtime) DiscardPending(ctx context.Context, limit int) (DiscardPendingResult, error) {
