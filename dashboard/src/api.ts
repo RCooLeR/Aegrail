@@ -816,6 +816,7 @@ export async function createInventorySite(
     environment_name?: string;
     kind?: string;
     org: string;
+    org_scope?: boolean;
     project: string;
     project_name?: string;
     service?: string;
@@ -905,6 +906,7 @@ export async function createInventoryNode(
     interval?: string;
     labels?: Record<string, string>;
     org: string;
+    org_scope?: boolean;
     project: string;
     queue_dir?: string;
     region?: string;
@@ -938,6 +940,7 @@ export async function updateInventoryAgent(
   agent: Agent,
   input: {
     agent_id: string;
+    org_scope?: boolean;
     version?: string;
   }
 ) {

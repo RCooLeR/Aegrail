@@ -801,7 +801,7 @@ func (r *TrafficRepository) ListTrafficRequests(ctx context.Context, filter doma
 }
 
 func (r *TrafficRepository) ListTrafficIPPolicies(ctx context.Context, organizationID domain.ID, limit int) ([]domain.TrafficIPPolicy, error) {
-	if limit <= 0 || limit > 2048 {
+	if limit <= 0 || limit > 4096 {
 		limit = 2048
 	}
 	rows, err := r.pool.Query(ctx, `

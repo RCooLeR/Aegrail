@@ -459,6 +459,7 @@ func inventoryAgentCommand(meta domain.AppMeta) *urfavecli.Command {
 					&urfavecli.StringFlag{Name: "agent-id", Required: true},
 					&urfavecli.StringFlag{Name: "fingerprint", Required: true},
 					&urfavecli.StringFlag{Name: "version"},
+					&urfavecli.BoolFlag{Name: "org-scope", Usage: "allow agent to ingest for any project in its organization"},
 				),
 				Action: func(ctx context.Context, c *urfavecli.Command) error {
 					container, cleanup, err := newDatabaseContainer(ctx, meta)
@@ -474,6 +475,8 @@ func inventoryAgentCommand(meta domain.AppMeta) *urfavecli.Command {
 						AgentID:          c.String("agent-id"),
 						Fingerprint:      c.String("fingerprint"),
 						Version:          c.String("version"),
+						OrgScope:         c.Bool("org-scope"),
+						OrgScopeExplicit: c.IsSet("org-scope"),
 					})
 					if err != nil {
 						return err
@@ -497,9 +500,9 @@ func inventoryAgentCommand(meta domain.AppMeta) *urfavecli.Command {
 						return err
 					}
 					writer := tabwriter.NewWriter(c.Root().Writer, 0, 0, 2, ' ', 0)
-					fmt.Fprintln(writer, "AGENT_ID\tVERSION\tFINGERPRINT\tID")
+					fmt.Fprintln(writer, "AGENT_ID\tVERSION\tORG_SCOPE\tFINGERPRINT\tID")
 					for _, item := range items {
-						fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n", item.AgentID, item.Version, item.Fingerprint, item.ID)
+						fmt.Fprintf(writer, "%s\t%s\t%t\t%s\t%s\n", item.AgentID, item.Version, item.OrgScope, item.Fingerprint, item.ID)
 					}
 					return writer.Flush()
 				},

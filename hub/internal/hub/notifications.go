@@ -88,9 +88,13 @@ func (h *Hub) saveHubFindingsObserved(ctx context.Context, findings []domain.Hub
 			stripHubFindingSaveMetadata(&saved[index])
 		}
 		if len(createdFindingIDs) > 0 {
-			if _, deliverErr := h.DeliverPendingHubFindingNotifications(ctx, NotificationOutboxDeliveryOptions{
-				BatchSize:  500,
-				MaxBatches: 10,
+			if h.outboxWorkerActive.Load() {
+				// Let the background worker own delivery so slow external transports
+				// never block ingest HTTP responses or race with lease expiration.
+				h.wakeNotificationOutboxWorker()
+			} else if _, deliverErr := h.DeliverPendingHubFindingNotifications(ctx, NotificationOutboxDeliveryOptions{
+				BatchSize:  defaultNotificationOutboxBatchSize,
+				MaxBatches: defaultNotificationOutboxMaxBatches,
 				FindingIDs: createdFindingIDs,
 			}); deliverErr != nil {
 				h.reportNotificationError(fmt.Errorf("immediate finding notification outbox delivery failed: %w", deliverErr))

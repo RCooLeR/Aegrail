@@ -129,7 +129,7 @@ function IPPoliciesSection({
     setLoading(true);
     setError("");
     try {
-      const list = await loadTrafficIPPolicies(scope, orgSlug, 500);
+      const list = await loadTrafficIPPolicies(scope, orgSlug, 2048);
       setPolicies(list);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

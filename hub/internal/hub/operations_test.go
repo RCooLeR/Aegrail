@@ -299,3 +299,103 @@ func TestMaintenanceWindowsEnforceScopeAndBatchLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationOutboxLeaseCoversAllWaves(t *testing.T) {
+	opts := normalizeNotificationOutboxDeliveryOptions(NotificationOutboxDeliveryOptions{
+		BatchSize:      32,
+		AttemptTimeout: 30 * time.Second,
+		LeaseDuration:  time.Minute,
+	})
+	// 32 items / 4 concurrency = 8 waves * 30s + 5s finalize = 245s.
+	wantMin := 8*30*time.Second + notificationOutboxFinalizeTimeout
+	if opts.LeaseDuration < wantMin {
+		t.Fatalf("LeaseDuration = %s, want >= %s", opts.LeaseDuration, wantMin)
+	}
+}
+
+func TestNotificationRoutesFilterByScopeSeverityAndPrefix(t *testing.T) {
+	routes := []domain.HubNotificationRoute{
+		{
+			Name:             "alpha-critical-waf",
+			Enabled:          true,
+			OrganizationSlug: "alpha",
+			MinSeverity:      domain.SeverityHigh,
+			RulePrefixes:     []string{"waf-"},
+			ChannelType:      "webhook",
+			ChannelTarget:    "https://hooks.example.test/alpha",
+		},
+		{
+			Name:             "disabled-route",
+			Enabled:          false,
+			OrganizationSlug: "alpha",
+			MinSeverity:      domain.SeverityLow,
+			ChannelType:      "email",
+			ChannelTarget:    "ops@example.test",
+		},
+	}
+	alphaScope := canonicalFindingScope{org: "alpha", project: "shop", environment: "production", app: "main-web"}
+	betaScope := canonicalFindingScope{org: "beta", project: "shop", environment: "production", app: "main-web"}
+
+	finding := domain.HubFinding{RuleID: "waf-bypass-to-file-change", Severity: domain.SeverityCritical}
+	if matched := matchingNotificationRoutesForTransport(routes, "webhook", finding, alphaScope); len(matched) != 1 {
+		t.Fatalf("expected 1 matched webhook route for alpha, got %d", len(matched))
+	}
+	if matched := matchingNotificationRoutesForTransport(routes, "webhook", finding, betaScope); len(matched) != 0 {
+		t.Fatalf("expected 0 matched routes for beta, got %d", len(matched))
+	}
+	if matched := matchingNotificationRoutesForTransport(routes, "email", finding, alphaScope); len(matched) != 0 {
+		t.Fatalf("disabled email route must not match, got %d", len(matched))
+	}
+	lowFinding := domain.HubFinding{RuleID: "waf-bypass-to-file-change", Severity: domain.SeverityLow}
+	if matched := matchingNotificationRoutesForTransport(routes, "webhook", lowFinding, alphaScope); len(matched) != 0 {
+		t.Fatalf("below min_severity must not match, got %d", len(matched))
+	}
+}
+
+func TestSaveAgentPreservesExistingOrgScopeWhenNotExplicit(t *testing.T) {
+	inv := newMemoryInventoryRepository()
+	h := New(Dependencies{Inventory: inv})
+	ctx := context.Background()
+	bootstrapDatabaseDiffInventory(t, ctx, h, "wordpress")
+
+	saved, err := h.SaveAgent(ctx, SaveAgentInput{
+		OrganizationSlug: "acme",
+		ProjectSlug:      "customer-site",
+		EnvironmentSlug:  "production",
+		HostSlug:         "web-01",
+		AgentID:          "agt-edge-1",
+		Fingerprint:      "fp-1",
+		OrgScope:         true,
+		OrgScopeExplicit: true,
+	})
+	if err != nil || !saved.OrgScope {
+		t.Fatalf("initial save org_scope=true failed: saved=%+v err=%v", saved, err)
+	}
+	// Re-register without explicit --org-scope must preserve true.
+	resaved, err := h.SaveAgent(ctx, SaveAgentInput{
+		OrganizationSlug: "acme",
+		ProjectSlug:      "customer-site",
+		EnvironmentSlug:  "production",
+		HostSlug:         "web-01",
+		AgentID:          "agt-edge-1",
+		Fingerprint:      "fp-1",
+		Version:          "2.0.0",
+	})
+	if err != nil || !resaved.OrgScope {
+		t.Fatalf("re-register without explicit flag reset org_scope: %+v err=%v", resaved, err)
+	}
+	// Explicit OrgScope=false turns it off.
+	disabled, err := h.SaveAgent(ctx, SaveAgentInput{
+		OrganizationSlug: "acme",
+		ProjectSlug:      "customer-site",
+		EnvironmentSlug:  "production",
+		HostSlug:         "web-01",
+		AgentID:          "agt-edge-1",
+		Fingerprint:      "fp-1",
+		OrgScope:         false,
+		OrgScopeExplicit: true,
+	})
+	if err != nil || disabled.OrgScope {
+		t.Fatalf("explicit org_scope=false failed: %+v err=%v", disabled, err)
+	}
+}

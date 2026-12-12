@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,7 +15,8 @@ import (
 
 const (
 	defaultNotificationOutboxInterval       = time.Second
-	defaultNotificationOutboxBatchSize      = 100
+	defaultNotificationOutboxBatchSize      = 16
+	maxNotificationOutboxBatchSize          = 64
 	defaultNotificationOutboxMaxBatches     = 10
 	defaultNotificationOutboxLeaseDuration  = time.Minute
 	defaultNotificationOutboxAttemptTimeout = 30 * time.Second
@@ -55,6 +57,16 @@ type NotificationOutboxDeliveryResult struct {
 	DeadLettered int
 }
 
+func (h *Hub) wakeNotificationOutboxWorker() {
+	if h == nil || h.outboxWakeCh == nil {
+		return
+	}
+	select {
+	case h.outboxWakeCh <- struct{}{}:
+	default:
+	}
+}
+
 func (h *Hub) StartNotificationOutboxWorker(ctx context.Context, options NotificationOutboxWorkerOptions) bool {
 	if h == nil || h.notificationOutbox == nil || h.notifications == nil {
 		return false
@@ -63,9 +75,14 @@ func (h *Hub) StartNotificationOutboxWorker(ctx context.Context, options Notific
 	if interval <= 0 {
 		interval = defaultNotificationOutboxInterval
 	}
+	if h.outboxWakeCh == nil {
+		h.outboxWakeCh = make(chan struct{}, 1)
+	}
+	h.outboxWorkerActive.Store(true)
 	h.workersWG.Add(1)
 	go runHubWorker(ctx, "notification-outbox", func(ctx context.Context) {
 		defer h.workersWG.Done()
+		defer h.outboxWorkerActive.Store(false)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		run := func() {
@@ -92,6 +109,8 @@ func (h *Hub) StartNotificationOutboxWorker(ctx context.Context, options Notific
 			select {
 			case <-ctx.Done():
 				return
+			case <-h.outboxWakeCh:
+				run()
 			case <-ticker.C:
 				run()
 			}
@@ -142,8 +161,8 @@ func normalizeNotificationOutboxDeliveryOptions(options NotificationOutboxDelive
 	if options.BatchSize <= 0 {
 		options.BatchSize = defaultNotificationOutboxBatchSize
 	}
-	if options.BatchSize > 500 {
-		options.BatchSize = 500
+	if options.BatchSize > maxNotificationOutboxBatchSize {
+		options.BatchSize = maxNotificationOutboxBatchSize
 	}
 	if options.MaxBatches <= 0 {
 		options.MaxBatches = defaultNotificationOutboxMaxBatches
@@ -157,7 +176,11 @@ func normalizeNotificationOutboxDeliveryOptions(options NotificationOutboxDelive
 	if options.AttemptTimeout <= 0 {
 		options.AttemptTimeout = defaultNotificationOutboxAttemptTimeout
 	}
-	if minimumLease := options.AttemptTimeout + notificationOutboxFinalizeTimeout; options.LeaseDuration < minimumLease {
+	waves := (options.BatchSize + notificationDeliveryConcurrency - 1) / notificationDeliveryConcurrency
+	if waves < 1 {
+		waves = 1
+	}
+	if minimumLease := time.Duration(waves)*options.AttemptTimeout + notificationOutboxFinalizeTimeout; options.LeaseDuration < minimumLease {
 		options.LeaseDuration = minimumLease
 	}
 	if options.RetryMin <= 0 {
@@ -207,9 +230,34 @@ func (h *Hub) deliverHubFindingNotificationBatch(ctx context.Context, items []po
 }
 
 func (h *Hub) deliverHubFindingNotificationItem(ctx context.Context, item ports.HubFindingNotificationOutboxItem, options NotificationOutboxDeliveryOptions) (bool, bool, bool) {
-	attemptCtx, cancel := context.WithTimeout(ctx, options.AttemptTimeout)
-	err := h.notifyHubFindingTransport(attemptCtx, item.Transport, item.Notification)
-	cancel()
+	notification := item.Notification
+	deliver := true
+	if h.operations != nil {
+		if routes, routeErr := h.operations.ListHubNotificationRoutes(ctx); routeErr == nil && len(routes) > 0 {
+			resolver := h.newFindingScopeResolver(ctx)
+			matched := matchingNotificationRoutesForTransport(routes, item.Transport, notification.Finding, resolver.resolve(notification.Finding))
+			if len(matched) == 0 {
+				deliver = false
+			} else {
+				meta := cloneAnyMap(notification.Metadata)
+				names := make([]string, 0, len(matched))
+				targets := make([]string, 0, len(matched))
+				for _, rt := range matched {
+					names = append(names, rt.Name)
+					targets = append(targets, rt.ChannelTarget)
+				}
+				meta["matched_routes"] = names
+				meta["matched_route_targets"] = targets
+				notification.Metadata = meta
+			}
+		}
+	}
+	var err error
+	if deliver {
+		attemptCtx, cancel := context.WithTimeout(ctx, options.AttemptTimeout)
+		err = h.notifyHubFindingTransport(attemptCtx, item.Transport, notification)
+		cancel()
+	}
 	finishedAt := time.Now().UTC()
 
 	finalizeCtx, finalizeCancel := context.WithTimeout(context.WithoutCancel(ctx), notificationOutboxFinalizeTimeout)
@@ -275,4 +323,70 @@ func notificationOutboxRetryDelay(attempt int, minimum time.Duration, maximum ti
 		delay = retry.Next(delay, minimum, maximum)
 	}
 	return delay
+}
+
+func notificationRouteMatchesTransport(channelType string, transport string) bool {
+	ct := strings.ToLower(strings.TrimSpace(channelType))
+	tr := strings.ToLower(strings.TrimSpace(transport))
+	if ct == tr {
+		return true
+	}
+	if ct == "push" && tr == "webpush" {
+		return true
+	}
+	if ct == "slack" && tr == "webhook" {
+		return true
+	}
+	return false
+}
+
+func notificationSeverityRank(sev domain.Severity) int {
+	switch strings.ToLower(strings.TrimSpace(string(sev))) {
+	case string(domain.SeverityCritical):
+		return 5
+	case string(domain.SeverityHigh):
+		return 4
+	case string(domain.SeverityMedium):
+		return 3
+	case string(domain.SeverityLow):
+		return 2
+	case string(domain.SeverityInfo):
+		return 1
+	default:
+		return 0
+	}
+}
+
+func matchingNotificationRoutesForTransport(routes []domain.HubNotificationRoute, transport string, finding domain.HubFinding, scope canonicalFindingScope) []domain.HubNotificationRoute {
+	var matched []domain.HubNotificationRoute
+	findingRank := notificationSeverityRank(finding.Severity)
+	for _, rt := range routes {
+		if !rt.Enabled {
+			continue
+		}
+		if !notificationRouteMatchesTransport(rt.ChannelType, transport) {
+			continue
+		}
+		if rt.MinSeverity != "" && findingRank < notificationSeverityRank(rt.MinSeverity) {
+			continue
+		}
+		if len(rt.RulePrefixes) > 0 {
+			prefixMatched := false
+			for _, prefix := range rt.RulePrefixes {
+				prefix = strings.TrimSpace(prefix)
+				if prefix != "" && strings.HasPrefix(finding.RuleID, prefix) {
+					prefixMatched = true
+					break
+				}
+			}
+			if !prefixMatched {
+				continue
+			}
+		}
+		if ok, _ := scopeMatchesConstraint(rt.OrganizationSlug, rt.ProjectSlug, rt.EnvironmentSlug, rt.AppSlug, scope); !ok {
+			continue
+		}
+		matched = append(matched, rt)
+	}
+	return matched
 }

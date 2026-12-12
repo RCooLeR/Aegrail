@@ -18,10 +18,13 @@ const (
 )
 
 type GateIPPolicyFeed struct {
-	Schema      string   `json:"schema"`
-	GeneratedAt string   `json:"generated_at"`
-	BlockIPs    []string `json:"block_ips"`
-	AllowIPs    []string `json:"allow_ips"`
+	Schema        string   `json:"schema"`
+	GeneratedAt   string   `json:"generated_at"`
+	BlockIPs      []string `json:"block_ips"`
+	AllowIPs      []string `json:"allow_ips"`
+	TotalBlockIPs int      `json:"total_block_ips,omitempty"`
+	TotalAllowIPs int      `json:"total_allow_ips,omitempty"`
+	Truncated     bool     `json:"truncated,omitempty"`
 }
 
 // GetGateIPPolicyFeed builds a bounded IP block/allow snapshot from the
@@ -51,9 +54,13 @@ func (h *Hub) GetGateIPPolicyFeed(ctx context.Context, orgSlug string, now time.
 	if err != nil {
 		return GateIPPolicyFeed{}, err
 	}
-	policies, err := lister.ListTrafficIPPolicies(ctx, org.ID, maxGateIPFeedEntries*2)
+	queryLimit := maxGateIPFeedEntries*2 + 1
+	policies, err := lister.ListTrafficIPPolicies(ctx, org.ID, queryLimit)
 	if err != nil {
 		return GateIPPolicyFeed{}, wrapStorageError(err)
+	}
+	if len(policies) >= queryLimit {
+		feed.Truncated = true
 	}
 	for _, item := range policies {
 		ip := strings.TrimSpace(item.IP)
@@ -62,12 +69,18 @@ func (h *Hub) GetGateIPPolicyFeed(ctx context.Context, orgSlug string, now time.
 		}
 		switch strings.ToLower(strings.TrimSpace(item.Policy)) {
 		case "blocked":
+			feed.TotalBlockIPs++
 			if len(feed.BlockIPs) < maxGateIPFeedEntries {
 				feed.BlockIPs = append(feed.BlockIPs, ip)
+			} else {
+				feed.Truncated = true
 			}
 		case "trusted":
+			feed.TotalAllowIPs++
 			if len(feed.AllowIPs) < maxGateIPFeedEntries {
 				feed.AllowIPs = append(feed.AllowIPs, ip)
+			} else {
+				feed.Truncated = true
 			}
 		}
 	}

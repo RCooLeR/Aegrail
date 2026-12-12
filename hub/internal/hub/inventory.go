@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rcooler/aegrail/hub/internal/domain"
@@ -49,6 +50,8 @@ type Hub struct {
 	browserDriftRuns           map[string]*autoBrowserDriftRunState
 	stream                     *streamBroker
 	workersWG                  sync.WaitGroup
+	outboxWorkerActive         atomic.Bool
+	outboxWakeCh               chan struct{}
 	modelQueueFallbackWarnOnce sync.Once
 }
 
@@ -80,6 +83,7 @@ func New(deps Dependencies) *Hub {
 	return &Hub{
 		meta:                  deps.Meta,
 		inventory:             deps.Inventory,
+		outboxWakeCh:          make(chan struct{}, 1),
 		ingest:                deps.Ingest,
 		traffic:               deps.Traffic,
 		findings:              deps.Findings,
@@ -205,6 +209,7 @@ type SaveAgentInput struct {
 	WireProtocol     string
 	NodePublicKey    string
 	OrgScope         bool
+	OrgScopeExplicit bool
 }
 
 type UpdateAgentInput struct {
@@ -650,10 +655,16 @@ func (h *Hub) SaveAgent(ctx context.Context, input SaveAgentInput) (domain.Agent
 	if fingerprint == "" {
 		return domain.Agent{}, errors.New("agent fingerprint is required")
 	}
+	orgScope := input.OrgScope
 	if existing, ok, err := h.inventory.FindAgentByAgentID(ctx, agentID); err != nil {
 		return domain.Agent{}, err
-	} else if ok && nodePublicKey != "" && existing.NodePublicKey != "" && existing.NodePublicKey != nodePublicKey {
-		return domain.Agent{}, ErrAgentAlreadyProvisioned
+	} else if ok {
+		if nodePublicKey != "" && existing.NodePublicKey != "" && existing.NodePublicKey != nodePublicKey {
+			return domain.Agent{}, ErrAgentAlreadyProvisioned
+		}
+		if !input.OrgScope && !input.OrgScopeExplicit {
+			orgScope = existing.OrgScope
+		}
 	}
 	now := time.Now().UTC()
 	return h.inventory.SaveAgent(ctx, domain.Agent{
@@ -664,7 +675,7 @@ func (h *Hub) SaveAgent(ctx context.Context, input SaveAgentInput) (domain.Agent
 		LastSeenAt:    &now,
 		WireProtocol:  wireProtocol,
 		NodePublicKey: nodePublicKey,
-		OrgScope:      input.OrgScope,
+		OrgScope:      orgScope,
 	})
 }
 

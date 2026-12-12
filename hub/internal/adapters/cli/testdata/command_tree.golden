@@ -241,6 +241,7 @@ hub inventory agent register
   --agent-id type=string default= required
   --fingerprint type=string default= required
   --version type=string default=
+  --org-scope type=bool default=false
 hub inventory agent list
   --org type=string default= required
   --project type=string default= required

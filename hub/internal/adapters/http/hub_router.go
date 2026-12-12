@@ -660,6 +660,7 @@ type createInventoryNodeRequest struct {
 	Labels           map[string]string `json:"labels"`
 	AgentID          string            `json:"agent_id"`
 	Version          string            `json:"version"`
+	OrgScope         bool              `json:"org_scope"`
 	QueueDir         string            `json:"queue_dir"`
 	StateDir         string            `json:"state_dir"`
 	Interval         string            `json:"interval"`
@@ -673,8 +674,9 @@ type updateInventoryHostRequest struct {
 }
 
 type updateInventoryAgentRequest struct {
-	AgentID string `json:"agent_id"`
-	Version string `json:"version"`
+	AgentID  string `json:"agent_id"`
+	Version  string `json:"version"`
+	OrgScope *bool  `json:"org_scope"`
 }
 
 func ingestEventsHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
@@ -2121,6 +2123,8 @@ func createInventoryNodeHandler(hub *hubapp.Hub, options HubOptions) http.Handle
 			Version:          request.Version,
 			WireProtocol:     wire.EnvelopeSchema,
 			NodePublicKey:    nodePublicKey,
+			OrgScope:         request.OrgScope,
+			OrgScopeExplicit: true,
 		})
 		if err != nil {
 			writeHubError(w, err)
@@ -2197,9 +2201,10 @@ func updateInventoryAgentHandler(hub *hubapp.Hub) http.HandlerFunc {
 			return
 		}
 		agent, err := hub.UpdateAgent(r.Context(), hubapp.UpdateAgentInput{
-			ID:      chi.URLParam(r, "id"),
-			AgentID: request.AgentID,
-			Version: request.Version,
+			ID:       chi.URLParam(r, "id"),
+			AgentID:  request.AgentID,
+			Version:  request.Version,
+			OrgScope: request.OrgScope,
 		})
 		if err != nil {
 			writeHubError(w, err)
