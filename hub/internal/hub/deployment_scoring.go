@@ -28,7 +28,17 @@ func (h *Hub) applyDeploymentContextToFindings(ctx context.Context, environmentI
 		}
 		return findings, nil
 	}
-	if len(deployments) == 0 && h.operations == nil {
+	var (
+		maintenanceWindows []domain.HubMaintenanceWindow
+		scopeResolver      *findingScopeResolver
+	)
+	if h.operations != nil {
+		if windows, mwErr := h.operations.ListHubMaintenanceWindows(ctx); mwErr == nil && len(windows) > 0 {
+			maintenanceWindows = windows
+			scopeResolver = h.newFindingScopeResolver(ctx)
+		}
+	}
+	if len(deployments) == 0 && len(maintenanceWindows) == 0 {
 		return findings, nil
 	}
 
@@ -42,11 +52,20 @@ func (h *Hub) applyDeploymentContextToFindings(ctx context.Context, environmentI
 		if active := activeDeploymentMarkers(deployments, appID, enriched[index].FirstEventAt, enriched[index].LastEventAt); len(active) > 0 {
 			enriched[index] = annotateFindingWithDeploymentContext(enriched[index], active)
 		}
-		if windows := h.activeMaintenanceWindowsForFinding(ctx, enriched[index]); len(windows) > 0 {
-			meta := cloneAnyMap(enriched[index].Metadata)
-			meta["maintenance_window"] = true
-			meta["maintenance_window_label"] = windows[0].Label
-			enriched[index].Metadata = meta
+		if len(maintenanceWindows) > 0 {
+			findingForScope := enriched[index]
+			if findingForScope.EnvironmentID == "" {
+				findingForScope.EnvironmentID = environmentID
+			}
+			if findingForScope.AppID == "" {
+				findingForScope.AppID = appID
+			}
+			if windows := matchMaintenanceWindows(maintenanceWindows, findingForScope, scopeResolver.resolve(findingForScope)); len(windows) > 0 {
+				meta := cloneAnyMap(enriched[index].Metadata)
+				meta["maintenance_window"] = true
+				meta["maintenance_window_label"] = windows[0].Label
+				enriched[index].Metadata = meta
+			}
 		}
 	}
 	return enriched, nil

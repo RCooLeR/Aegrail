@@ -146,6 +146,156 @@ func (h *Hub) DeleteRuleOverride(ctx context.Context, id domain.ID) (bool, error
 	return ok, nil
 }
 
+type canonicalFindingScope struct {
+	org         string
+	project     string
+	environment string
+	app         string
+}
+
+type findingScopeResolver struct {
+	orgByID map[domain.ID]string
+	projByID map[domain.ID]struct {
+		slug  string
+		orgID domain.ID
+	}
+	envByID map[domain.ID]struct {
+		slug      string
+		projectID domain.ID
+	}
+	appByID map[domain.ID]struct {
+		slug  string
+		envID domain.ID
+	}
+}
+
+func (h *Hub) newFindingScopeResolver(ctx context.Context) *findingScopeResolver {
+	resolver := &findingScopeResolver{
+		orgByID: map[domain.ID]string{},
+		projByID: map[domain.ID]struct {
+			slug  string
+			orgID domain.ID
+		}{},
+		envByID: map[domain.ID]struct {
+			slug      string
+			projectID domain.ID
+		}{},
+		appByID: map[domain.ID]struct {
+			slug  string
+			envID domain.ID
+		}{},
+	}
+	if h == nil || h.inventory == nil {
+		return resolver
+	}
+	tree, err := h.ListInventoryScopeTree(ctx)
+	if err != nil {
+		return resolver
+	}
+	for _, orgScope := range tree.Organizations {
+		resolver.orgByID[orgScope.Organization.ID] = strings.TrimSpace(orgScope.Organization.Slug)
+		for _, projScope := range orgScope.Projects {
+			resolver.projByID[projScope.Project.ID] = struct {
+				slug  string
+				orgID domain.ID
+			}{slug: strings.TrimSpace(projScope.Project.Slug), orgID: orgScope.Organization.ID}
+			for _, envScope := range projScope.Environments {
+				resolver.envByID[envScope.Environment.ID] = struct {
+					slug      string
+					projectID domain.ID
+				}{slug: strings.TrimSpace(envScope.Environment.Slug), projectID: projScope.Project.ID}
+				for _, appScope := range envScope.Apps {
+					resolver.appByID[appScope.App.ID] = struct {
+						slug  string
+						envID domain.ID
+					}{slug: strings.TrimSpace(appScope.App.Slug), envID: envScope.Environment.ID}
+				}
+			}
+		}
+	}
+	return resolver
+}
+
+func (r *findingScopeResolver) resolve(f domain.HubFinding) canonicalFindingScope {
+	scope := canonicalFindingScope{}
+	if r != nil {
+		envID := f.EnvironmentID
+		projID := f.ProjectID
+		orgID := f.OrganizationID
+		if f.AppID != "" {
+			if app, ok := r.appByID[f.AppID]; ok {
+				scope.app = app.slug
+				if envID == "" {
+					envID = app.envID
+				}
+			}
+		}
+		if envID != "" {
+			if env, ok := r.envByID[envID]; ok {
+				scope.environment = env.slug
+				if projID == "" {
+					projID = env.projectID
+				}
+			}
+		}
+		if projID != "" {
+			if proj, ok := r.projByID[projID]; ok {
+				scope.project = proj.slug
+				if orgID == "" {
+					orgID = proj.orgID
+				}
+			}
+		}
+		if orgID != "" {
+			if orgSlug, ok := r.orgByID[orgID]; ok {
+				scope.org = orgSlug
+			}
+		}
+	}
+	if scope.org == "" {
+		scope.org = strings.TrimSpace(payloadStringAny(f.Metadata, "org", ""))
+	}
+	if scope.project == "" {
+		scope.project = strings.TrimSpace(payloadStringAny(f.Metadata, "project", ""))
+	}
+	if scope.environment == "" {
+		scope.environment = strings.TrimSpace(payloadStringAny(f.Metadata, "environment", ""))
+	}
+	if scope.app == "" {
+		scope.app = strings.TrimSpace(payloadStringAny(f.Metadata, "app", ""))
+	}
+	return scope
+}
+
+func scopeMatchesConstraint(orgConstraint, projConstraint, envConstraint, appConstraint string, scope canonicalFindingScope) (bool, int) {
+	specificity := 0
+	if c := strings.TrimSpace(orgConstraint); c != "" {
+		if scope.org == "" || !strings.EqualFold(c, scope.org) {
+			return false, 0
+		}
+		specificity++
+	}
+	if c := strings.TrimSpace(projConstraint); c != "" {
+		if scope.project == "" || !strings.EqualFold(c, scope.project) {
+			return false, 0
+		}
+		specificity++
+	}
+	if c := strings.TrimSpace(envConstraint); c != "" {
+		if scope.environment == "" || !strings.EqualFold(c, scope.environment) {
+			return false, 0
+		}
+		specificity++
+	}
+	if c := strings.TrimSpace(appConstraint); c != "" {
+		if scope.app == "" || !strings.EqualFold(c, scope.app) {
+			return false, 0
+		}
+		specificity++
+	}
+	return true, specificity
+}
+
 func (h *Hub) applyRuleOverridesToFindings(ctx context.Context, findings []domain.HubFinding, now time.Time) []domain.HubFinding {
 	if h == nil || h.operations == nil || len(findings) == 0 {
 		return findings
@@ -157,7 +307,6 @@ func (h *Hub) applyRuleOverridesToFindings(ctx context.Context, findings []domai
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	// Resolve optional scope slugs from metadata if present; global/wildcard overrides always apply.
 	active := make([]domain.HubRuleOverride, 0, len(overrides))
 	for _, o := range overrides {
 		if o.ExpiresAt != nil && !o.ExpiresAt.IsZero() && now.After(*o.ExpiresAt) {
@@ -168,9 +317,11 @@ func (h *Hub) applyRuleOverridesToFindings(ctx context.Context, findings []domai
 	if len(active) == 0 {
 		return findings
 	}
+	resolver := h.newFindingScopeResolver(ctx)
 	out := make([]domain.HubFinding, 0, len(findings))
 	for _, f := range findings {
-		matched, ok := matchRuleOverride(active, f)
+		scope := resolver.resolve(f)
+		matched, ok := matchRuleOverride(active, f.RuleID, scope)
 		if !ok {
 			out = append(out, f)
 			continue
@@ -190,30 +341,39 @@ func (h *Hub) applyRuleOverridesToFindings(ctx context.Context, findings []domai
 	return out
 }
 
-func matchRuleOverride(overrides []domain.HubRuleOverride, f domain.HubFinding) (domain.HubRuleOverride, bool) {
-	orgSlug := payloadStringAny(f.Metadata, "org", "")
-	projSlug := payloadStringAny(f.Metadata, "project", "")
-	envSlug := payloadStringAny(f.Metadata, "environment", "")
-	appSlug := payloadStringAny(f.Metadata, "app", "")
+func matchRuleOverride(overrides []domain.HubRuleOverride, ruleID string, scope canonicalFindingScope) (domain.HubRuleOverride, bool) {
+	var (
+		best      domain.HubRuleOverride
+		bestScore = -1
+		found     bool
+	)
 	for _, o := range overrides {
-		if o.RuleID != f.RuleID && o.RuleID != "*" {
+		ruleScore := 0
+		if o.RuleID == ruleID {
+			ruleScore = 10
+		} else if o.RuleID == "*" {
+			ruleScore = 1
+		} else {
 			continue
 		}
-		if o.OrganizationSlug != "" && orgSlug != "" && o.OrganizationSlug != orgSlug {
+		matched, scopeScore := scopeMatchesConstraint(
+			o.OrganizationSlug,
+			o.ProjectSlug,
+			o.EnvironmentSlug,
+			o.AppSlug,
+			scope,
+		)
+		if !matched {
 			continue
 		}
-		if o.ProjectSlug != "" && projSlug != "" && o.ProjectSlug != projSlug {
-			continue
+		score := ruleScore + scopeScore
+		if !found || score > bestScore {
+			best = o
+			bestScore = score
+			found = true
 		}
-		if o.EnvironmentSlug != "" && envSlug != "" && o.EnvironmentSlug != envSlug {
-			continue
-		}
-		if o.AppSlug != "" && appSlug != "" && o.AppSlug != appSlug {
-			continue
-		}
-		return o, true
 	}
-	return domain.HubRuleOverride{}, false
+	return best, found
 }
 
 // --- Maintenance Windows ---
@@ -266,6 +426,14 @@ func (h *Hub) activeMaintenanceWindowsForFinding(ctx context.Context, f domain.H
 	if err != nil || len(windows) == 0 {
 		return nil
 	}
+	resolver := h.newFindingScopeResolver(ctx)
+	return matchMaintenanceWindows(windows, f, resolver.resolve(f))
+}
+
+func matchMaintenanceWindows(windows []domain.HubMaintenanceWindow, f domain.HubFinding, scope canonicalFindingScope) []domain.HubMaintenanceWindow {
+	if len(windows) == 0 {
+		return nil
+	}
 	start, end, ok := findingEventWindow(f.FirstEventAt, f.LastEventAt)
 	if !ok {
 		return nil
@@ -273,6 +441,16 @@ func (h *Hub) activeMaintenanceWindowsForFinding(ctx context.Context, f domain.H
 	var matched []domain.HubMaintenanceWindow
 	for _, w := range windows {
 		if end.Before(w.StartsAt.UTC()) || start.After(w.EndsAt.UTC()) {
+			continue
+		}
+		scopeOK, _ := scopeMatchesConstraint(
+			w.OrganizationSlug,
+			w.ProjectSlug,
+			w.EnvironmentSlug,
+			w.AppSlug,
+			scope,
+		)
+		if !scopeOK {
 			continue
 		}
 		matched = append(matched, w)
