@@ -22,3 +22,7 @@ type IngestTimelineEventTypeRepository interface {
 type IngestCorrelationTimelineRepository interface {
 	ListCorrelationTimelineEvents(ctx context.Context, environmentID domain.ID, appID domain.ID, since time.Time, limit int) ([]domain.TimelineEvent, error)
 }
+
+type IngestLatestCoverageRepository interface {
+	ListLatestCoverageEvents(ctx context.Context, environmentID domain.ID, appID domain.ID, since time.Time, limit int) ([]domain.TimelineEvent, error)
+}

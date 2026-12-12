@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +13,45 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rcooler/aegrail/hub/internal/domain"
 )
+
+type trafficSQLBuilder struct {
+	clauses []string
+	args    []any
+}
+
+func newTrafficScopeBuilder(filter domain.TrafficFilter, alias string) *trafficSQLBuilder {
+	prefix := ""
+	if alias != "" {
+		prefix = alias + "."
+	}
+	b := &trafficSQLBuilder{}
+	b.addCond(prefix+"organization_id = %s", filter.Scope.OrganizationID)
+	b.addCond(prefix+"project_id = %s", filter.Scope.ProjectID)
+	b.addCond(prefix+"environment_id = %s", filter.Scope.EnvironmentID)
+	if appID := strings.TrimSpace(string(filter.Scope.AppID)); appID != "" {
+		b.addCond(prefix+"app_id = %s::uuid", appID)
+	}
+	b.addCond(prefix+"event_time >= %s", filter.Since.UTC())
+	b.addCond(prefix+"event_time < %s", filter.Until.UTC())
+	return b
+}
+
+func (b *trafficSQLBuilder) arg(value any) string {
+	b.args = append(b.args, value)
+	return fmt.Sprintf("$%d", len(b.args))
+}
+
+func (b *trafficSQLBuilder) addCond(format string, value any) {
+	b.clauses = append(b.clauses, fmt.Sprintf(format, b.arg(value)))
+}
+
+func (b *trafficSQLBuilder) addRaw(clause string) {
+	b.clauses = append(b.clauses, clause)
+}
+
+func (b *trafficSQLBuilder) where() string {
+	return strings.Join(b.clauses, " AND ")
+}
 
 type TrafficRepository struct {
 	pool *pgxpool.Pool
@@ -33,17 +73,14 @@ func (r *TrafficRepository) GetTrafficOverview(ctx context.Context, filter domai
 		Timeline:       []domain.TrafficTimelineBucket{},
 		TimelineBucket: timelineBucket,
 	}
-	args := trafficFilterArgs(filter)
-	const summaryQuery = `
+	summaryWhere := newTrafficScopeBuilder(filter, "")
+	summaryQuery := `
 		SELECT count(*), count(DISTINCT client_ip), coalesce(sum(response_bytes), 0),
 			count(*) FILTER (WHERE status_code >= 400),
 			count(*) FILTER (WHERE ua_is_bot)
 		FROM hub_access_requests
-		WHERE organization_id = $1 AND project_id = $2 AND environment_id = $3
-			AND ($4::text = '' OR app_id = nullif($4::text, '')::uuid)
-			AND event_time >= $5 AND event_time < $6
-	`
-	if err := r.pool.QueryRow(ctx, summaryQuery, args...).Scan(
+		WHERE ` + summaryWhere.where()
+	if err := r.pool.QueryRow(ctx, summaryQuery, summaryWhere.args...).Scan(
 		&result.TotalRequests,
 		&result.UniqueIPs,
 		&result.TotalBytes,
@@ -59,19 +96,20 @@ func (r *TrafficRepository) GetTrafficOverview(ctx context.Context, filter domai
 	}
 	result.StatusCodes = statusCodes
 
-	const ipsQuery = `
+	ipsWhere := newTrafficScopeBuilder(filter, "")
+	ipsWhere.addRaw("client_ip IS NOT NULL")
+	ipsLimit := ipsWhere.arg(filter.Limit)
+	ipsQuery := `
 		WITH grouped AS (
 			SELECT client_ip, count(*) AS requests,
 				count(*) FILTER (WHERE status_code >= 400) AS error_requests,
 				coalesce(sum(response_bytes), 0) AS total_bytes,
 				min(event_time) AS first_seen, max(event_time) AS last_seen
 			FROM hub_access_requests
-			WHERE organization_id = $1 AND project_id = $2 AND environment_id = $3
-				AND ($4::text = '' OR app_id = nullif($4::text, '')::uuid)
-				AND event_time >= $5 AND event_time < $6 AND client_ip IS NOT NULL
+			WHERE ` + ipsWhere.where() + `
 			GROUP BY client_ip
 			ORDER BY requests DESC, last_seen DESC
-			LIMIT $7
+			LIMIT ` + ipsLimit + `
 		)
 		SELECT host(grouped.client_ip), grouped.requests, grouped.error_requests,
 			grouped.total_bytes, grouped.first_seen, grouped.last_seen,
@@ -85,7 +123,7 @@ func (r *TrafficRepository) GetTrafficOverview(ctx context.Context, filter domai
 			ON intel.organization_id = $1 AND intel.ip = grouped.client_ip
 		ORDER BY grouped.requests DESC, grouped.last_seen DESC
 	`
-	rows, err := r.pool.Query(ctx, ipsQuery, append(args, filter.Limit)...)
+	rows, err := r.pool.Query(ctx, ipsQuery, ipsWhere.args...)
 	if err != nil {
 		return domain.TrafficOverview{}, err
 	}
@@ -127,18 +165,18 @@ func (r *TrafficRepository) GetTrafficOverview(ctx context.Context, filter domai
 	}
 	result.TopUserAgents = userAgents
 
-	const timelineQuery = `
-		SELECT date_bin($7::interval, event_time, '1970-01-01 00:00:00+00'::timestamptz) AS bucket,
+	timelineWhere := newTrafficScopeBuilder(filter, "")
+	strideArg := timelineWhere.arg(timelineStride)
+	timelineQuery := `
+		SELECT date_bin(` + strideArg + `::interval, event_time, '1970-01-01 00:00:00+00'::timestamptz) AS bucket,
 			count(*), count(*) FILTER (WHERE status_code >= 400),
 			count(*) FILTER (WHERE ua_is_bot), coalesce(sum(response_bytes), 0)
 		FROM hub_access_requests
-		WHERE organization_id = $1 AND project_id = $2 AND environment_id = $3
-			AND ($4::text = '' OR app_id = nullif($4::text, '')::uuid)
-			AND event_time >= $5 AND event_time < $6
+		WHERE ` + timelineWhere.where() + `
 		GROUP BY bucket
 		ORDER BY bucket
 	`
-	rows, err = r.pool.Query(ctx, timelineQuery, append(args, timelineStride)...)
+	rows, err = r.pool.Query(ctx, timelineQuery, timelineWhere.args...)
 	if err != nil {
 		return domain.TrafficOverview{}, err
 	}
@@ -187,18 +225,16 @@ func (r *TrafficRepository) GetTrafficIPDetail(ctx context.Context, filter domai
 		UserAgents:     []domain.TrafficUserAgentSummary{},
 		RecentRequests: []domain.TrafficRequestSample{},
 	}
-	args := append(trafficFilterArgs(filter), ip)
-	const summaryQuery = `
+	ipSummaryWhere := newTrafficScopeBuilder(filter, "")
+	ipSummaryWhere.addCond("client_ip = %s::inet", ip)
+	summaryQuery := `
 		SELECT count(*), count(*) FILTER (WHERE status_code >= 400),
 			coalesce(sum(response_bytes), 0), min(event_time), max(event_time)
 		FROM hub_access_requests
-		WHERE organization_id = $1 AND project_id = $2 AND environment_id = $3
-			AND ($4::text = '' OR app_id = nullif($4::text, '')::uuid)
-			AND event_time >= $5 AND event_time < $6 AND client_ip = $7::inet
-	`
+		WHERE ` + ipSummaryWhere.where()
 	var firstSeen *time.Time
 	var lastSeen *time.Time
-	if err := r.pool.QueryRow(ctx, summaryQuery, args...).Scan(
+	if err := r.pool.QueryRow(ctx, summaryQuery, ipSummaryWhere.args...).Scan(
 		&result.Requests,
 		&result.ErrorRequests,
 		&result.TotalBytes,
@@ -229,17 +265,17 @@ func (r *TrafficRepository) GetTrafficIPDetail(ctx context.Context, filter domai
 	}
 	result.UserAgents = userAgents
 
-	const recentQuery = `
+	ipRecentWhere := newTrafficScopeBuilder(filter, "")
+	ipRecentWhere.addCond("client_ip = %s::inet", ip)
+	ipRecentLimit := ipRecentWhere.arg(filter.Limit)
+	recentQuery := `
 		SELECT event_id::text, event_time, coalesce(host(client_ip), ''), method, path,
 			status_code, response_bytes, user_agent_hash, user_agent, ua_family
 		FROM hub_access_requests
-		WHERE organization_id = $1 AND project_id = $2 AND environment_id = $3
-			AND ($4::text = '' OR app_id = nullif($4::text, '')::uuid)
-			AND event_time >= $5 AND event_time < $6 AND client_ip = $7::inet
+		WHERE ` + ipRecentWhere.where() + `
 		ORDER BY event_time DESC, event_id DESC
-		LIMIT $8
-	`
-	rows, err := r.pool.Query(ctx, recentQuery, append(args, filter.Limit)...)
+		LIMIT ` + ipRecentLimit
+	rows, err := r.pool.Query(ctx, recentQuery, ipRecentWhere.args...)
 	if err != nil {
 		return domain.TrafficIPDetail{}, false, err
 	}
@@ -269,8 +305,9 @@ func (r *TrafficRepository) GetTrafficUserAgentDetail(ctx context.Context, filte
 		TopPaths:       []domain.TrafficPathSummary{},
 		RecentRequests: []domain.TrafficRequestSample{},
 	}
-	args := append(trafficFilterArgs(filter), hash)
-	const summaryQuery = `
+	uaSummaryWhere := newTrafficScopeBuilder(filter, "")
+	uaSummaryWhere.addCond("user_agent_hash = %s", hash)
+	summaryQuery := `
 		SELECT coalesce(max(user_agent), ''), coalesce(max(ua_family), ''),
 			coalesce(max(ua_browser_family), ''), coalesce(max(ua_browser_version), ''),
 			coalesce(max(ua_os_family), ''), coalesce(max(ua_os_version), ''),
@@ -280,13 +317,10 @@ func (r *TrafficRepository) GetTrafficUserAgentDetail(ctx context.Context, filte
 			count(*), count(DISTINCT client_ip),
 			count(*) FILTER (WHERE status_code >= 400), min(event_time), max(event_time)
 		FROM hub_access_requests
-		WHERE organization_id = $1 AND project_id = $2 AND environment_id = $3
-			AND ($4::text = '' OR app_id = nullif($4::text, '')::uuid)
-			AND event_time >= $5 AND event_time < $6 AND user_agent_hash = $7
-	`
+		WHERE ` + uaSummaryWhere.where()
 	var firstSeen *time.Time
 	var lastSeen *time.Time
-	if err := r.pool.QueryRow(ctx, summaryQuery, args...).Scan(
+	if err := r.pool.QueryRow(ctx, summaryQuery, uaSummaryWhere.args...).Scan(
 		&result.UserAgent,
 		&result.Family,
 		&result.BrowserFamily,
@@ -324,20 +358,21 @@ func (r *TrafficRepository) GetTrafficUserAgentDetail(ctx context.Context, filte
 	}
 	result.TopPaths = paths
 
-	const ipsQuery = `
+	uaIPsWhere := newTrafficScopeBuilder(filter, "")
+	uaIPsWhere.addCond("user_agent_hash = %s", hash)
+	uaIPsWhere.addRaw("client_ip IS NOT NULL")
+	uaIPsLimit := uaIPsWhere.arg(filter.Limit)
+	ipsQuery := `
 		WITH grouped AS (
 			SELECT client_ip, count(*) AS requests,
 				count(*) FILTER (WHERE status_code >= 400) AS error_requests,
 				coalesce(sum(response_bytes), 0) AS total_bytes,
 				min(event_time) AS first_seen, max(event_time) AS last_seen
 			FROM hub_access_requests
-			WHERE organization_id = $1 AND project_id = $2 AND environment_id = $3
-				AND ($4::text = '' OR app_id = nullif($4::text, '')::uuid)
-				AND event_time >= $5 AND event_time < $6
-				AND user_agent_hash = $7 AND client_ip IS NOT NULL
+			WHERE ` + uaIPsWhere.where() + `
 			GROUP BY client_ip
 			ORDER BY requests DESC, last_seen DESC
-			LIMIT $8
+			LIMIT ` + uaIPsLimit + `
 		)
 		SELECT host(grouped.client_ip), grouped.requests, grouped.error_requests,
 			grouped.total_bytes, grouped.first_seen, grouped.last_seen,
@@ -350,7 +385,7 @@ func (r *TrafficRepository) GetTrafficUserAgentDetail(ctx context.Context, filte
 			ON intel.organization_id = $1 AND intel.ip = grouped.client_ip
 		ORDER BY grouped.requests DESC, grouped.last_seen DESC
 	`
-	rows, err := r.pool.Query(ctx, ipsQuery, append(args, filter.Limit)...)
+	rows, err := r.pool.Query(ctx, ipsQuery, uaIPsWhere.args...)
 	if err != nil {
 		return domain.TrafficUserAgentDetail{}, false, err
 	}
@@ -380,17 +415,17 @@ func (r *TrafficRepository) GetTrafficUserAgentDetail(ctx context.Context, filte
 	}
 	rows.Close()
 
-	const recentQuery = `
+	uaRecentWhere := newTrafficScopeBuilder(filter, "")
+	uaRecentWhere.addCond("user_agent_hash = %s", hash)
+	uaRecentLimit := uaRecentWhere.arg(filter.Limit)
+	recentQuery := `
 		SELECT event_id::text, event_time, coalesce(host(client_ip), ''), method, path,
 			status_code, response_bytes, user_agent_hash, user_agent, ua_family
 		FROM hub_access_requests
-		WHERE organization_id = $1 AND project_id = $2 AND environment_id = $3
-			AND ($4::text = '' OR app_id = nullif($4::text, '')::uuid)
-			AND event_time >= $5 AND event_time < $6 AND user_agent_hash = $7
+		WHERE ` + uaRecentWhere.where() + `
 		ORDER BY event_time DESC, event_id DESC
-		LIMIT $8
-	`
-	rows, err = r.pool.Query(ctx, recentQuery, append(args, filter.Limit)...)
+		LIMIT ` + uaRecentLimit
+	rows, err = r.pool.Query(ctx, recentQuery, uaRecentWhere.args...)
 	if err != nil {
 		return domain.TrafficUserAgentDetail{}, false, err
 	}
@@ -412,7 +447,10 @@ func (r *TrafficRepository) GetTrafficUserAgentDetail(ctx context.Context, filte
 
 func (r *TrafficRepository) ListTrafficBots(ctx context.Context, filter domain.TrafficFilter) (domain.TrafficBotsPage, error) {
 	result := domain.TrafficBotsPage{Bots: []domain.TrafficUserAgentSummary{}}
-	const totalsQuery = `
+	botsTotalsWhere := newTrafficScopeBuilder(filter, "requests")
+	botsTotalsWhere.addRaw("(requests.ua_is_bot OR requests.ua_is_tool OR requests.ua_actor_type = 'malicious')")
+	botsTotalsWhere.addRaw("requests.user_agent_hash <> ''")
+	totalsQuery := `
 		SELECT count(DISTINCT requests.user_agent_hash), count(*),
 			count(*) FILTER (
 				WHERE intel.provider_verified AND intel.lookup_status = 'fresh'
@@ -422,15 +460,8 @@ func (r *TrafficRepository) ListTrafficBots(ctx context.Context, filter domain.T
 		FROM hub_access_requests requests
 		LEFT JOIN hub_ip_intel intel
 			ON intel.organization_id = requests.organization_id AND intel.ip = requests.client_ip
-		WHERE requests.organization_id = $1 AND requests.project_id = $2
-			AND requests.environment_id = $3
-			AND ($4::text = '' OR requests.app_id = nullif($4::text, '')::uuid)
-			AND requests.event_time >= $5 AND requests.event_time < $6
-			AND (requests.ua_is_bot OR requests.ua_is_tool OR requests.ua_actor_type = 'malicious')
-			AND requests.user_agent_hash <> ''
-	`
-	args := trafficFilterArgs(filter)
-	if err := r.pool.QueryRow(ctx, totalsQuery, args...).Scan(
+		WHERE ` + botsTotalsWhere.where()
+	if err := r.pool.QueryRow(ctx, totalsQuery, botsTotalsWhere.args...).Scan(
 		&result.TotalClients,
 		&result.TotalRequests,
 		&result.TotalVerifiedRequests,
@@ -439,7 +470,11 @@ func (r *TrafficRepository) ListTrafficBots(ctx context.Context, filter domain.T
 		return domain.TrafficBotsPage{}, err
 	}
 
-	const query = `
+	botsWhere := newTrafficScopeBuilder(filter, "requests")
+	botsWhere.addRaw("(requests.ua_is_bot OR requests.ua_is_tool OR requests.ua_actor_type = 'malicious')")
+	botsWhere.addRaw("requests.user_agent_hash <> ''")
+	botsLimit := botsWhere.arg(filter.Limit)
+	query := `
 		SELECT requests.user_agent_hash, max(requests.user_agent), max(requests.ua_family),
 			max(requests.ua_browser_family), max(requests.ua_browser_version),
 			max(requests.ua_os_family), max(requests.ua_os_version), max(requests.ua_device_family),
@@ -455,17 +490,11 @@ func (r *TrafficRepository) ListTrafficBots(ctx context.Context, filter domain.T
 		FROM hub_access_requests requests
 		LEFT JOIN hub_ip_intel intel
 			ON intel.organization_id = requests.organization_id AND intel.ip = requests.client_ip
-		WHERE requests.organization_id = $1 AND requests.project_id = $2
-			AND requests.environment_id = $3
-			AND ($4::text = '' OR requests.app_id = nullif($4::text, '')::uuid)
-			AND requests.event_time >= $5 AND requests.event_time < $6
-			AND (requests.ua_is_bot OR requests.ua_is_tool OR requests.ua_actor_type = 'malicious')
-			AND requests.user_agent_hash <> ''
+		WHERE ` + botsWhere.where() + `
 		GROUP BY requests.user_agent_hash
 		ORDER BY count(*) DESC, max(requests.event_time) DESC
-		LIMIT $7
-	`
-	rows, err := r.pool.Query(ctx, query, append(args, filter.Limit)...)
+		LIMIT ` + botsLimit
+	rows, err := r.pool.Query(ctx, query, botsWhere.args...)
 	if err != nil {
 		return domain.TrafficBotsPage{}, err
 	}
@@ -628,52 +657,11 @@ func (r *TrafficRepository) ListTrafficRequests(ctx context.Context, filter doma
 	}
 
 	items := make([]domain.TrafficLiveRequest, 0, limit)
-	baseArgs := trafficFilterArgs(filter.TrafficFilter)
 
 	includeAccess := filter.Action != "waf" && filter.Action != "waf_detected" && filter.Action != "waf_blocked"
 	if includeAccess {
-		const accessQuery = `
-			SELECT requests.event_id::text, requests.event_time, requests.event_type,
-				coalesce(app.slug::text, ''), coalesce(app.name, ''),
-				requests.request_host, coalesce(host(requests.client_ip), ''),
-				requests.method, requests.scheme, requests.path, requests.query_redacted,
-				requests.protocol, requests.status_code, requests.response_bytes,
-				requests.request_duration_ms, requests.referer_redacted,
-				requests.user_agent, requests.user_agent_hash, requests.ua_family,
-				requests.ua_actor_type, requests.ua_known_actor,
-				requests.ua_is_bot, requests.ua_is_tool, requests.remote_is_tor,
-				coalesce(policy.policy, 'neutral'),
-				coalesce(intel.recognized_provider, ''),
-				coalesce(intel.provider_verified AND intel.lookup_status = 'fresh' AND intel.expires_at > now(), false)
-			FROM hub_access_requests requests
-			LEFT JOIN monitored_apps app ON app.id = requests.app_id
-			LEFT JOIN hub_ip_manual_policies policy
-				ON policy.organization_id = requests.organization_id AND policy.ip = requests.client_ip
-			LEFT JOIN hub_ip_intel intel
-				ON intel.organization_id = requests.organization_id AND intel.ip = requests.client_ip
-			WHERE requests.organization_id = $1 AND requests.project_id = $2 AND requests.environment_id = $3
-				AND ($4::text = '' OR requests.app_id = nullif($4::text, '')::uuid)
-				AND requests.event_time >= $5 AND requests.event_time < $6
-				AND (
-					$7::text = ''
-					OR ($7::text = 'allowed' AND coalesce(requests.status_code, 0) < 400)
-					OR ($7::text = 'errors' AND coalesce(requests.status_code, 0) >= 400)
-					OR ($7::text = 'bots' AND (requests.ua_is_bot OR requests.ua_is_tool OR requests.ua_actor_type = 'malicious'))
-				)
-				AND (
-					$8::text = ''
-					OR coalesce(host(requests.client_ip), '') ILIKE $8 ESCAPE '\'
-					OR requests.request_host ILIKE $8 ESCAPE '\'
-					OR requests.path ILIKE $8 ESCAPE '\'
-					OR requests.user_agent ILIKE $8 ESCAPE '\'
-					OR requests.event_id::text ILIKE $8 ESCAPE '\'
-					OR coalesce(app.name, '') ILIKE $8 ESCAPE '\'
-					OR coalesce(app.slug::text, '') ILIKE $8 ESCAPE '\'
-				)
-			ORDER BY requests.event_time DESC, requests.event_id DESC
-			LIMIT $9
-		`
-		rows, err := r.pool.Query(ctx, accessQuery, append(append([]any{}, baseArgs...), filter.Action, searchPattern, limit)...)
+		accessQuery, accessArgs := buildLiveAccessQuery(filter, searchPattern, limit)
+		rows, err := r.pool.Query(ctx, accessQuery, accessArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -736,49 +724,8 @@ func (r *TrafficRepository) ListTrafficRequests(ctx context.Context, filter doma
 
 	includeWAF := filter.Action == "" || filter.Action == "waf" || filter.Action == "waf_detected" || filter.Action == "waf_blocked" || filter.Action == "errors"
 	if includeWAF {
-		const wafQuery = `
-			SELECT events.id::text, events.event_time, events.event_type,
-				coalesce(app.slug::text, ''), coalesce(app.name, ''),
-				coalesce(events.payload->>'site_id', ''),
-				coalesce(events.payload->>'ip', ''),
-				coalesce(events.payload->>'method', ''),
-				coalesce(nullif(events.payload->>'route', ''), events.target, ''),
-				coalesce(events.payload->>'status', ''),
-				coalesce(events.payload->>'rule_id', ''),
-				coalesce(events.payload->>'class', ''),
-				coalesce(events.payload->>'request_id', ''),
-				coalesce(events.payload->>'action', ''),
-				coalesce(policy.policy, 'neutral')
-			FROM hub_ingest_events events
-			LEFT JOIN monitored_apps app ON app.id = events.app_id
-			LEFT JOIN hub_ip_manual_policies policy
-				ON policy.organization_id = events.organization_id
-				AND host(policy.ip) = nullif(events.payload->>'ip', '')
-			WHERE events.organization_id = $1 AND events.project_id = $2 AND events.environment_id = $3
-				AND ($4::text = '' OR events.app_id = nullif($4::text, '')::uuid)
-				AND events.event_time >= $5 AND events.event_time < $6
-				AND events.event_type IN ('waf.detected', 'waf.blocked', 'waf.rejected', 'waf.lockout')
-				AND (
-					$7::text IN ('', 'waf')
-					OR ($7::text = 'waf_detected' AND events.event_type = 'waf.detected')
-					OR ($7::text = 'waf_blocked' AND events.event_type IN ('waf.blocked', 'waf.rejected', 'waf.lockout'))
-					OR ($7::text = 'errors' AND (events.event_type IN ('waf.blocked', 'waf.rejected', 'waf.lockout') OR coalesce(events.payload->>'status', '') ~ '^[45][0-9]{2}$'))
-				)
-				AND (
-					$8::text = ''
-					OR coalesce(events.payload->>'ip', '') ILIKE $8 ESCAPE '\'
-					OR coalesce(events.payload->>'site_id', '') ILIKE $8 ESCAPE '\'
-					OR coalesce(events.payload->>'route', '') ILIKE $8 ESCAPE '\'
-					OR coalesce(events.payload->>'request_id', '') ILIKE $8 ESCAPE '\'
-					OR coalesce(events.payload->>'class', '') ILIKE $8 ESCAPE '\'
-					OR events.id::text ILIKE $8 ESCAPE '\'
-					OR coalesce(app.name, '') ILIKE $8 ESCAPE '\'
-					OR coalesce(app.slug::text, '') ILIKE $8 ESCAPE '\'
-				)
-			ORDER BY events.event_time DESC, events.id DESC
-			LIMIT $9
-		`
-		rows, err := r.pool.Query(ctx, wafQuery, append(append([]any{}, baseArgs...), filter.Action, searchPattern, limit)...)
+		wafQuery, wafArgs := buildLiveWAFQuery(filter, searchPattern, limit)
+		rows, err := r.pool.Query(ctx, wafQuery, wafArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -904,20 +851,214 @@ func (r *TrafficRepository) SaveTrafficIPPolicy(ctx context.Context, organizatio
 	return saved, err
 }
 
+func buildLiveAccessQuery(filter domain.TrafficLiveRequestsFilter, searchPattern string, limit int) (string, []any) {
+	b := newTrafficScopeBuilder(filter.TrafficFilter, "requests")
+	switch filter.Action {
+	case "allowed":
+		b.addRaw("coalesce(requests.status_code, 0) < 400")
+	case "errors":
+		b.addRaw("coalesce(requests.status_code, 0) >= 400")
+	case "bots":
+		b.addRaw("(requests.ua_is_bot OR requests.ua_is_tool OR requests.ua_actor_type = 'malicious')")
+	}
+	if searchPattern == "" {
+		limitArg := b.arg(limit)
+		query := `
+			WITH limited AS (
+				SELECT requests.event_id, requests.event_time, requests.event_type,
+					requests.organization_id, requests.app_id,
+					requests.request_host, requests.client_ip,
+					requests.method, requests.scheme, requests.path, requests.query_redacted,
+					requests.protocol, requests.status_code, requests.response_bytes,
+					requests.request_duration_ms, requests.referer_redacted,
+					requests.user_agent, requests.user_agent_hash, requests.ua_family,
+					requests.ua_actor_type, requests.ua_known_actor,
+					requests.ua_is_bot, requests.ua_is_tool, requests.remote_is_tor
+				FROM hub_access_requests requests
+				WHERE ` + b.where() + `
+				ORDER BY requests.event_time DESC, requests.event_id DESC
+				LIMIT ` + limitArg + `
+			)
+			SELECT limited.event_id::text, limited.event_time, limited.event_type,
+				coalesce(app.slug::text, ''), coalesce(app.name, ''),
+				limited.request_host, coalesce(host(limited.client_ip), ''),
+				limited.method, limited.scheme, limited.path, limited.query_redacted,
+				limited.protocol, limited.status_code, limited.response_bytes,
+				limited.request_duration_ms, limited.referer_redacted,
+				limited.user_agent, limited.user_agent_hash, limited.ua_family,
+				limited.ua_actor_type, limited.ua_known_actor,
+				limited.ua_is_bot, limited.ua_is_tool, limited.remote_is_tor,
+				coalesce(policy.policy, 'neutral'),
+				coalesce(intel.recognized_provider, ''),
+				coalesce(intel.provider_verified AND intel.lookup_status = 'fresh' AND intel.expires_at > now(), false)
+			FROM limited
+			LEFT JOIN monitored_apps app ON app.id = limited.app_id
+			LEFT JOIN hub_ip_manual_policies policy
+				ON policy.organization_id = limited.organization_id AND policy.ip = limited.client_ip
+			LEFT JOIN hub_ip_intel intel
+				ON intel.organization_id = limited.organization_id AND intel.ip = limited.client_ip
+			ORDER BY limited.event_time DESC, limited.event_id DESC
+		`
+		return query, b.args
+	}
+	searchArg := b.arg(searchPattern)
+	b.addRaw(fmt.Sprintf(`(
+		coalesce(host(requests.client_ip), '') ILIKE %[1]s ESCAPE '\'
+		OR requests.request_host ILIKE %[1]s ESCAPE '\'
+		OR requests.path ILIKE %[1]s ESCAPE '\'
+		OR requests.user_agent ILIKE %[1]s ESCAPE '\'
+		OR requests.event_id::text ILIKE %[1]s ESCAPE '\'
+		OR coalesce(app.name, '') ILIKE %[1]s ESCAPE '\'
+		OR coalesce(app.slug::text, '') ILIKE %[1]s ESCAPE '\'
+	)`, searchArg))
+	limitArg := b.arg(limit)
+	query := `
+		WITH limited AS (
+			SELECT requests.event_id, requests.event_time, requests.event_type,
+				requests.organization_id, requests.client_ip,
+				coalesce(app.slug::text, '') AS app_slug,
+				coalesce(app.name, '') AS app_name,
+				requests.request_host, requests.method, requests.scheme, requests.path,
+				requests.query_redacted, requests.protocol, requests.status_code,
+				requests.response_bytes, requests.request_duration_ms,
+				requests.referer_redacted, requests.user_agent, requests.user_agent_hash,
+				requests.ua_family, requests.ua_actor_type, requests.ua_known_actor,
+				requests.ua_is_bot, requests.ua_is_tool, requests.remote_is_tor
+			FROM hub_access_requests requests
+			LEFT JOIN monitored_apps app ON app.id = requests.app_id
+			WHERE ` + b.where() + `
+			ORDER BY requests.event_time DESC, requests.event_id DESC
+			LIMIT ` + limitArg + `
+		)
+		SELECT limited.event_id::text, limited.event_time, limited.event_type,
+			limited.app_slug, limited.app_name,
+			limited.request_host, coalesce(host(limited.client_ip), ''),
+			limited.method, limited.scheme, limited.path, limited.query_redacted,
+			limited.protocol, limited.status_code, limited.response_bytes,
+			limited.request_duration_ms, limited.referer_redacted,
+			limited.user_agent, limited.user_agent_hash, limited.ua_family,
+			limited.ua_actor_type, limited.ua_known_actor,
+			limited.ua_is_bot, limited.ua_is_tool, limited.remote_is_tor,
+			coalesce(policy.policy, 'neutral'),
+			coalesce(intel.recognized_provider, ''),
+			coalesce(intel.provider_verified AND intel.lookup_status = 'fresh' AND intel.expires_at > now(), false)
+		FROM limited
+		LEFT JOIN hub_ip_manual_policies policy
+			ON policy.organization_id = limited.organization_id AND policy.ip = limited.client_ip
+		LEFT JOIN hub_ip_intel intel
+			ON intel.organization_id = limited.organization_id AND intel.ip = limited.client_ip
+		ORDER BY limited.event_time DESC, limited.event_id DESC
+	`
+	return query, b.args
+}
+
+func buildLiveWAFQuery(filter domain.TrafficLiveRequestsFilter, searchPattern string, limit int) (string, []any) {
+	b := newTrafficScopeBuilder(filter.TrafficFilter, "events")
+	switch filter.Action {
+	case "waf_detected":
+		b.addRaw("events.event_type = 'waf.detected'")
+	case "waf_blocked":
+		b.addRaw("events.event_type IN ('waf.blocked', 'waf.rejected', 'waf.lockout')")
+	case "errors":
+		b.addRaw("events.event_type IN ('waf.detected', 'waf.blocked', 'waf.rejected', 'waf.lockout')")
+		b.addRaw("(events.event_type IN ('waf.blocked', 'waf.rejected', 'waf.lockout') OR coalesce(events.payload->>'status', '') ~ '^[45][0-9]{2}$')")
+	default:
+		b.addRaw("events.event_type IN ('waf.detected', 'waf.blocked', 'waf.rejected', 'waf.lockout')")
+	}
+	if searchPattern == "" {
+		limitArg := b.arg(limit)
+		query := `
+			WITH limited AS (
+				SELECT events.id, events.event_time, events.event_type,
+					events.organization_id, events.app_id, events.target, events.payload
+				FROM hub_ingest_events events
+				WHERE ` + b.where() + `
+				ORDER BY events.event_time DESC, events.id DESC
+				LIMIT ` + limitArg + `
+			)
+			SELECT limited.id::text, limited.event_time, limited.event_type,
+				coalesce(app.slug::text, ''), coalesce(app.name, ''),
+				coalesce(limited.payload->>'site_id', ''),
+				coalesce(limited.payload->>'ip', ''),
+				coalesce(limited.payload->>'method', ''),
+				coalesce(nullif(limited.payload->>'route', ''), limited.target, ''),
+				coalesce(limited.payload->>'status', ''),
+				coalesce(limited.payload->>'rule_id', ''),
+				coalesce(limited.payload->>'class', ''),
+				coalesce(limited.payload->>'request_id', ''),
+				coalesce(limited.payload->>'action', ''),
+				coalesce(policy.policy, 'neutral')
+			FROM limited
+			LEFT JOIN monitored_apps app ON app.id = limited.app_id
+			LEFT JOIN hub_ip_manual_policies policy
+				ON policy.organization_id = limited.organization_id
+				AND host(policy.ip) = nullif(limited.payload->>'ip', '')
+			ORDER BY limited.event_time DESC, limited.id DESC
+		`
+		return query, b.args
+	}
+	searchArg := b.arg(searchPattern)
+	b.addRaw(fmt.Sprintf(`(
+		coalesce(events.payload->>'ip', '') ILIKE %[1]s ESCAPE '\'
+		OR coalesce(events.payload->>'site_id', '') ILIKE %[1]s ESCAPE '\'
+		OR coalesce(events.payload->>'route', '') ILIKE %[1]s ESCAPE '\'
+		OR coalesce(events.payload->>'request_id', '') ILIKE %[1]s ESCAPE '\'
+		OR coalesce(events.payload->>'class', '') ILIKE %[1]s ESCAPE '\'
+		OR events.id::text ILIKE %[1]s ESCAPE '\'
+		OR coalesce(app.name, '') ILIKE %[1]s ESCAPE '\'
+		OR coalesce(app.slug::text, '') ILIKE %[1]s ESCAPE '\'
+	)`, searchArg))
+	limitArg := b.arg(limit)
+	query := `
+		WITH limited AS (
+			SELECT events.id, events.event_time, events.event_type,
+				events.organization_id, events.target, events.payload,
+				coalesce(app.slug::text, '') AS app_slug,
+				coalesce(app.name, '') AS app_name
+			FROM hub_ingest_events events
+			LEFT JOIN monitored_apps app ON app.id = events.app_id
+			WHERE ` + b.where() + `
+			ORDER BY events.event_time DESC, events.id DESC
+			LIMIT ` + limitArg + `
+		)
+		SELECT limited.id::text, limited.event_time, limited.event_type,
+			limited.app_slug, limited.app_name,
+			coalesce(limited.payload->>'site_id', ''),
+			coalesce(limited.payload->>'ip', ''),
+			coalesce(limited.payload->>'method', ''),
+			coalesce(nullif(limited.payload->>'route', ''), limited.target, ''),
+			coalesce(limited.payload->>'status', ''),
+			coalesce(limited.payload->>'rule_id', ''),
+			coalesce(limited.payload->>'class', ''),
+			coalesce(limited.payload->>'request_id', ''),
+			coalesce(limited.payload->>'action', ''),
+			coalesce(policy.policy, 'neutral')
+		FROM limited
+		LEFT JOIN hub_ip_manual_policies policy
+			ON policy.organization_id = limited.organization_id
+			AND host(policy.ip) = nullif(limited.payload->>'ip', '')
+		ORDER BY limited.event_time DESC, limited.id DESC
+	`
+	return query, b.args
+}
+
 func (r *TrafficRepository) listTrafficStatusCounts(ctx context.Context, filter domain.TrafficFilter, ip string, userAgentHash string) ([]domain.TrafficStatusCount, error) {
-	const query = `
+	b := newTrafficScopeBuilder(filter, "")
+	b.addRaw("status_code IS NOT NULL")
+	if strings.TrimSpace(ip) != "" {
+		b.addCond("client_ip = %s::inet", ip)
+	}
+	if strings.TrimSpace(userAgentHash) != "" {
+		b.addCond("user_agent_hash = %s", userAgentHash)
+	}
+	query := `
 		SELECT status_code, count(*)
 		FROM hub_access_requests
-		WHERE organization_id = $1 AND project_id = $2 AND environment_id = $3
-			AND ($4::text = '' OR app_id = nullif($4::text, '')::uuid)
-			AND event_time >= $5 AND event_time < $6 AND status_code IS NOT NULL
-			AND ($7::text = '' OR client_ip = nullif($7::text, '')::inet)
-			AND ($8::text = '' OR user_agent_hash = $8)
+		WHERE ` + b.where() + `
 		GROUP BY status_code
 		ORDER BY count(*) DESC, status_code
 	`
-	args := append(trafficFilterArgs(filter), ip, userAgentHash)
-	rows, err := r.pool.Query(ctx, query, args...)
+	rows, err := r.pool.Query(ctx, query, b.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -934,21 +1075,24 @@ func (r *TrafficRepository) listTrafficStatusCounts(ctx context.Context, filter 
 }
 
 func (r *TrafficRepository) listTrafficPaths(ctx context.Context, filter domain.TrafficFilter, ip string, userAgentHash string) ([]domain.TrafficPathSummary, error) {
-	const query = `
+	b := newTrafficScopeBuilder(filter, "")
+	b.addRaw("path <> ''")
+	if strings.TrimSpace(ip) != "" {
+		b.addCond("client_ip = %s::inet", ip)
+	}
+	if strings.TrimSpace(userAgentHash) != "" {
+		b.addCond("user_agent_hash = %s", userAgentHash)
+	}
+	limitArg := b.arg(filter.Limit)
+	query := `
 		SELECT path, count(*), count(*) FILTER (WHERE status_code >= 400),
 			coalesce(sum(response_bytes), 0), max(event_time)
 		FROM hub_access_requests
-		WHERE organization_id = $1 AND project_id = $2 AND environment_id = $3
-			AND ($4::text = '' OR app_id = nullif($4::text, '')::uuid)
-			AND event_time >= $5 AND event_time < $6 AND path <> ''
-			AND ($7::text = '' OR client_ip = nullif($7::text, '')::inet)
-			AND ($8::text = '' OR user_agent_hash = $8)
+		WHERE ` + b.where() + `
 		GROUP BY path
 		ORDER BY count(*) DESC, max(event_time) DESC
-		LIMIT $9
-	`
-	args := append(trafficFilterArgs(filter), ip, userAgentHash, filter.Limit)
-	rows, err := r.pool.Query(ctx, query, args...)
+		LIMIT ` + limitArg
+	rows, err := r.pool.Query(ctx, query, b.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -965,7 +1109,13 @@ func (r *TrafficRepository) listTrafficPaths(ctx context.Context, filter domain.
 }
 
 func (r *TrafficRepository) listTrafficUserAgents(ctx context.Context, filter domain.TrafficFilter, ip string) ([]domain.TrafficUserAgentSummary, error) {
-	const query = `
+	b := newTrafficScopeBuilder(filter, "")
+	b.addRaw("user_agent_hash <> ''")
+	if strings.TrimSpace(ip) != "" {
+		b.addCond("client_ip = %s::inet", ip)
+	}
+	limitArg := b.arg(filter.Limit)
+	query := `
 		SELECT user_agent_hash, max(user_agent), max(ua_family), max(ua_browser_family),
 			max(ua_browser_version), max(ua_os_family), max(ua_os_version),
 			max(ua_device_family), max(ua_actor_type), max(ua_known_actor),
@@ -973,16 +1123,11 @@ func (r *TrafficRepository) listTrafficUserAgents(ctx context.Context, filter do
 			count(DISTINCT client_ip), count(*) FILTER (WHERE status_code >= 400),
 			min(event_time), max(event_time)
 		FROM hub_access_requests
-		WHERE organization_id = $1 AND project_id = $2 AND environment_id = $3
-			AND ($4::text = '' OR app_id = nullif($4::text, '')::uuid)
-			AND event_time >= $5 AND event_time < $6 AND user_agent_hash <> ''
-			AND ($7::text = '' OR client_ip = nullif($7::text, '')::inet)
+		WHERE ` + b.where() + `
 		GROUP BY user_agent_hash
 		ORDER BY count(*) DESC, max(event_time) DESC
-		LIMIT $8
-	`
-	args := append(trafficFilterArgs(filter), ip, filter.Limit)
-	rows, err := r.pool.Query(ctx, query, args...)
+		LIMIT ` + limitArg
+	rows, err := r.pool.Query(ctx, query, b.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1044,15 +1189,4 @@ func scanTrafficRequestSample(row trafficRequestScanner) (domain.TrafficRequestS
 		item.ResponseBytes = *responseBytes
 	}
 	return item, err
-}
-
-func trafficFilterArgs(filter domain.TrafficFilter) []any {
-	return []any{
-		filter.Scope.OrganizationID,
-		filter.Scope.ProjectID,
-		filter.Scope.EnvironmentID,
-		string(filter.Scope.AppID),
-		filter.Since.UTC(),
-		filter.Until.UTC(),
-	}
 }

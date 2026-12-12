@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rcooler/aegrail/hub/internal/domain"
+	"github.com/rcooler/aegrail/hub/internal/ports"
 )
 
 type ListConfigCoverageInput struct {
@@ -46,15 +47,41 @@ func (h *Hub) ListConfigCoverage(ctx context.Context, input ListConfigCoverageIn
 	if limit <= 0 {
 		limit = 5000
 	}
-	events, err := h.listTimelineEventsByTypes(ctx, ListTimelineEventsInput{
-		OrganizationSlug: input.OrganizationSlug,
-		ProjectSlug:      input.ProjectSlug,
-		EnvironmentSlug:  input.EnvironmentSlug,
-		AppSlug:          input.AppSlug,
-		Since:            input.Since,
-	}, []string{"agent.config.coverage"}, limit)
-	if err != nil {
-		return nil, err
+	var (
+		events []domain.TimelineEvent
+		err    error
+	)
+	if latestRepo, ok := h.ingest.(ports.IngestLatestCoverageRepository); ok {
+		if err := h.requireInventory(); err != nil {
+			return nil, err
+		}
+		environment, scopeErr := h.resolveEnvironmentPath(ctx, input.OrganizationSlug, input.ProjectSlug, input.EnvironmentSlug)
+		if scopeErr != nil {
+			return nil, scopeErr
+		}
+		var appID domain.ID
+		if strings.TrimSpace(input.AppSlug) != "" {
+			app, appErr := h.resolveAppPath(ctx, input.OrganizationSlug, input.ProjectSlug, input.EnvironmentSlug, input.AppSlug)
+			if appErr != nil {
+				return nil, appErr
+			}
+			appID = app.ID
+		}
+		events, err = latestRepo.ListLatestCoverageEvents(ctx, environment.ID, appID, input.Since, limit)
+		if err != nil {
+			return nil, wrapStorageError(err)
+		}
+	} else {
+		events, err = h.listTimelineEventsByTypes(ctx, ListTimelineEventsInput{
+			OrganizationSlug: input.OrganizationSlug,
+			ProjectSlug:      input.ProjectSlug,
+			EnvironmentSlug:  input.EnvironmentSlug,
+			AppSlug:          input.AppSlug,
+			Since:            input.Since,
+		}, []string{"agent.config.coverage"}, limit)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	latest := map[string]ConfigCoverageRecord{}

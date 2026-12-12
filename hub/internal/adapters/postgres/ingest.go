@@ -711,6 +711,140 @@ func (r *IngestRepository) ListTimelineEventsByTypes(ctx context.Context, enviro
 	return items, rows.Err()
 }
 
+// ListLatestCoverageEvents returns only the newest agent.config.coverage event
+// per (agent, site_slug) in the requested scope, avoiding full-history JSONB
+// scans on every dashboard refresh.
+func (r *IngestRepository) ListLatestCoverageEvents(ctx context.Context, environmentID domain.ID, appID domain.ID, since time.Time, limit int) ([]domain.TimelineEvent, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if since.IsZero() {
+		since = time.Unix(0, 0).UTC()
+	}
+	const environmentQuery = `
+		WITH recent AS (
+			SELECT e.id, e.batch_id, e.organization_id, e.project_id, e.environment_id,
+				e.app_id, e.service_id, e.host_id, e.agent_id, e.event_time, e.received_at,
+				e.event_type, e.target, e.severity, e.message, e.region, e.labels,
+				e.payload, e.created_at
+			FROM hub_ingest_events e
+			WHERE e.environment_id = $1
+				AND e.event_type = 'agent.config.coverage'
+				AND e.event_time >= $2
+			ORDER BY e.event_time DESC, e.created_at DESC
+			LIMIT $3
+		),
+		latest AS (
+			SELECT DISTINCT ON (
+				recent.agent_id,
+				coalesce(nullif(recent.payload->'site'->>'slug', ''), nullif(recent.labels->>'site_slug', ''), recent.target)
+			) recent.*
+			FROM recent
+			ORDER BY recent.agent_id,
+				coalesce(nullif(recent.payload->'site'->>'slug', ''), nullif(recent.labels->>'site_slug', ''), recent.target),
+				recent.event_time DESC, recent.received_at DESC, recent.created_at DESC
+		)
+		SELECT e.id::text, e.batch_id::text, e.organization_id::text, e.project_id::text,
+			e.environment_id::text, coalesce(e.app_id::text, ''), coalesce(ma.slug::text, ''),
+			coalesce(e.service_id::text, ''), coalesce(s.slug::text, ''),
+			e.host_id::text, h.slug::text, h.hostname, e.agent_id::text, a.agent_id::text,
+			e.event_time, e.received_at, e.event_type, e.target, e.severity, e.message,
+			e.region, e.labels, e.payload, e.created_at
+		FROM latest e
+		LEFT JOIN monitored_apps ma ON ma.id = e.app_id
+		LEFT JOIN services s ON s.id = e.service_id
+		INNER JOIN hosts h ON h.id = e.host_id
+		INNER JOIN agents a ON a.id = e.agent_id
+		ORDER BY e.event_time ASC, e.created_at ASC
+	`
+	const appQuery = `
+		WITH recent AS (
+			SELECT e.id, e.batch_id, e.organization_id, e.project_id, e.environment_id,
+				e.app_id, e.service_id, e.host_id, e.agent_id, e.event_time, e.received_at,
+				e.event_type, e.target, e.severity, e.message, e.region, e.labels,
+				e.payload, e.created_at
+			FROM hub_ingest_events e
+			WHERE e.environment_id = $1
+				AND e.app_id = $2::uuid
+				AND e.event_type = 'agent.config.coverage'
+				AND e.event_time >= $3
+			ORDER BY e.event_time DESC, e.created_at DESC
+			LIMIT $4
+		),
+		latest AS (
+			SELECT DISTINCT ON (
+				recent.agent_id,
+				coalesce(nullif(recent.payload->'site'->>'slug', ''), nullif(recent.labels->>'site_slug', ''), recent.target)
+			) recent.*
+			FROM recent
+			ORDER BY recent.agent_id,
+				coalesce(nullif(recent.payload->'site'->>'slug', ''), nullif(recent.labels->>'site_slug', ''), recent.target),
+				recent.event_time DESC, recent.received_at DESC, recent.created_at DESC
+		)
+		SELECT e.id::text, e.batch_id::text, e.organization_id::text, e.project_id::text,
+			e.environment_id::text, coalesce(e.app_id::text, ''), coalesce(ma.slug::text, ''),
+			coalesce(e.service_id::text, ''), coalesce(s.slug::text, ''),
+			e.host_id::text, h.slug::text, h.hostname, e.agent_id::text, a.agent_id::text,
+			e.event_time, e.received_at, e.event_type, e.target, e.severity, e.message,
+			e.region, e.labels, e.payload, e.created_at
+		FROM latest e
+		LEFT JOIN monitored_apps ma ON ma.id = e.app_id
+		LEFT JOIN services s ON s.id = e.service_id
+		INNER JOIN hosts h ON h.id = e.host_id
+		INNER JOIN agents a ON a.id = e.agent_id
+		ORDER BY e.event_time ASC, e.created_at ASC
+	`
+	query := environmentQuery
+	args := []any{environmentID, since.UTC(), limit}
+	if strings.TrimSpace(string(appID)) != "" {
+		query = appQuery
+		args = []any{environmentID, string(appID), since.UTC(), limit}
+	}
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []domain.TimelineEvent
+	for rows.Next() {
+		var item domain.TimelineEvent
+		if err := rows.Scan(
+			&item.ID,
+			&item.BatchID,
+			&item.OrganizationID,
+			&item.ProjectID,
+			&item.EnvironmentID,
+			&item.AppID,
+			&item.AppSlug,
+			&item.ServiceID,
+			&item.ServiceSlug,
+			&item.HostID,
+			&item.HostSlug,
+			&item.Hostname,
+			&item.AgentID,
+			&item.AgentExternalID,
+			&item.EventTime,
+			&item.ReceivedAt,
+			&item.EventType,
+			&item.Target,
+			&item.Severity,
+			&item.Message,
+			&item.Region,
+			&item.Labels,
+			&item.Payload,
+			&item.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (r *IngestRepository) ListTimelineEventsByID(ctx context.Context, environmentID domain.ID, appID domain.ID, eventIDs []domain.ID) ([]domain.TimelineEvent, error) {
 	if len(eventIDs) == 0 {
 		return []domain.TimelineEvent{}, nil
