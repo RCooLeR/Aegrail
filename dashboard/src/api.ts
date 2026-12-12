@@ -264,9 +264,40 @@ async function state<T>(request: Promise<T>, fallback: T): Promise<RequestState<
   }
 }
 
-async function initialFindingsState(scope: ApiScope): Promise<FindingsRequestState> {
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+  signal?: AbortSignal
+): Promise<R[]> {
+  if (items.length === 0) {
+    return [];
+  }
+  const results = new Array<R>(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let cursor = 0;
+
+  async function runWorker() {
+    while (cursor < items.length) {
+      if (signal?.aborted) {
+        return;
+      }
+      const index = cursor++;
+      const item = items[index];
+      if (item === undefined) {
+        return;
+      }
+      results[index] = await worker(item, index);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
+
+async function initialFindingsState(scope: ApiScope, signal?: AbortSignal): Promise<FindingsRequestState> {
   try {
-    return await loadFindingsPage(scope);
+    return await loadFindingsPage(scope, "", signal);
   } catch (error) {
     return {
       complete: false,
@@ -278,7 +309,7 @@ async function initialFindingsState(scope: ApiScope): Promise<FindingsRequestSta
   }
 }
 
-export async function loadFindingsPage(scope: ApiScope, cursor = ""): Promise<FindingsRequestState> {
+export async function loadFindingsPage(scope: ApiScope, cursor = "", signal?: AbortSignal): Promise<FindingsRequestState> {
   const params = new URLSearchParams(query(scope));
   params.set("limit", String(findingsPageSize));
   if (cursor.trim()) {
@@ -290,7 +321,7 @@ export async function loadFindingsPage(scope: ApiScope, cursor = ""): Promise<Fi
     next_cursor?: string;
     summary?: unknown;
     total?: number;
-  }>>(scope, `/api/v1/findings?${params.toString()}`);
+  }>>(scope, `/api/v1/findings?${params.toString()}`, signal);
   const findings = Array.isArray(body.findings) ? body.findings : [];
   const explicitTotal = nonNegativeNumber(body.total);
   const nextCursor = stringValue(body.next_cursor);
@@ -446,6 +477,7 @@ export async function loadDashboard(scope: ApiScope): Promise<DashboardData> {
 export type EstateDashboardLoadOptions = {
   includeBrowser?: boolean;
   includeTimeline?: boolean;
+  signal?: AbortSignal;
 };
 
 export type EstateStreamEvent = {
@@ -482,31 +514,39 @@ export async function loadEstateDashboard(
   scope: ApiScope,
   options: EstateDashboardLoadOptions = {}
 ): Promise<EstateDashboardData> {
+  const signal = options.signal;
   const [health, scopes, rules] = await Promise.all([
-    state(apiGet<HubHealth>(scope, "/healthz"), defaults.health),
+    state(apiGet<HubHealth>(scope, "/healthz", signal), defaults.health),
     state(
-      apiGet<ApiEnvelope<{ organizations: InventoryOrganization[] }>>(scope, "/api/v1/inventory/scopes").then(
+      apiGet<ApiEnvelope<{ organizations: InventoryOrganization[] }>>(scope, "/api/v1/inventory/scopes", signal).then(
         (body) => body.organizations ?? []
       ),
       defaults.scopes
     ),
     state(
-      apiGet<ApiEnvelope<{ rules: RuleDefinition[] }>>(scope, "/api/v1/rules").then((body) => body.rules ?? []),
+      apiGet<ApiEnvelope<{ rules: RuleDefinition[] }>>(scope, "/api/v1/rules", signal).then((body) => body.rules ?? []),
       defaults.rules
     )
   ]);
 
+  if (signal?.aborted) {
+    return { health, instances: [], rules, scopes };
+  }
+
   const choices = estateScopeChoices(scope.baseUrl, scopes.data);
   const shared = { health, scopes, rules };
   const topologyCache = new Map<string, Promise<RequestState<Topology>>>();
-  const instances = await Promise.all(
-    choices.map(async (choice) => ({
+  const instances = await mapWithConcurrency(
+    choices,
+    4,
+    async (choice) => ({
       ...choice,
       data: await loadEstateInstanceDashboard(choice.scope, shared, topologyCache, options)
-    }))
+    }),
+    signal
   );
 
-  return { health, instances, rules, scopes };
+  return { health, instances: instances.filter(Boolean), rules, scopes };
 }
 
 export async function loadTimelineEventsByID(scope: ApiScope, eventIDs: string[]): Promise<TimelineEvent[]> {
@@ -533,6 +573,7 @@ async function loadEstateInstanceDashboard(
   const scoped = query(scope);
   const includeTimeline = options.includeTimeline ?? true;
   const includeBrowser = options.includeBrowser ?? true;
+  const signal = options.signal;
 
   const [
     findings,
@@ -542,12 +583,13 @@ async function loadEstateInstanceDashboard(
     browserScripts,
     allowlist
   ] = await Promise.all([
-    initialFindingsState(scope),
+    initialFindingsState(scope, signal),
     includeTimeline
       ? state(
           apiGet<ApiEnvelope<{ events: TimelineEvent[] }>>(
             scope,
-            `/api/v1/timeline?${scoped}&since=${encodeURIComponent(since)}&limit=250`
+            `/api/v1/timeline?${scoped}&since=${encodeURIComponent(since)}&limit=250`,
+            signal
           ).then((body) => sortTimelineNewestFirst(body.events ?? [])),
           defaults.timeline
         )
@@ -555,16 +597,18 @@ async function loadEstateInstanceDashboard(
     state(
       apiGet<ApiEnvelope<{ coverage: CoverageRecord[] }>>(
         scope,
-        `/api/v1/coverage?${scoped}&limit=1000`
+        `/api/v1/coverage?${scoped}&limit=200`,
+        signal
       ).then((body) => body.coverage ?? []),
       defaults.coverage
     ),
-    estateTopologyState(scope, topologyCache),
+    estateTopologyState(scope, topologyCache, signal),
     includeBrowser
       ? state(
           apiGet<ApiEnvelope<{ scripts: BrowserScript[] }>>(
             scope,
-            `/api/v1/browser/scripts?${scoped}&since=${encodeURIComponent(since)}&limit=500`
+            `/api/v1/browser/scripts?${scoped}&since=${encodeURIComponent(since)}&limit=500`,
+            signal
           ).then((body) => body.scripts ?? []),
           defaults.browserScripts
         )
@@ -573,7 +617,8 @@ async function loadEstateInstanceDashboard(
       ? state(
           apiGet<ApiEnvelope<{ allowlist: BrowserAllowlistEntry[] }>>(
             scope,
-            `/api/v1/browser/script-allowlist?${scoped}`
+            `/api/v1/browser/script-allowlist?${scoped}`,
+            signal
           ).then((body) => body.allowlist ?? []),
           defaults.allowlist
         )
@@ -583,13 +628,17 @@ async function loadEstateInstanceDashboard(
   return { ...shared, findings, timeline, coverage, topology, browserScripts, allowlist };
 }
 
-function estateTopologyState(scope: ApiScope, cache: Map<string, Promise<RequestState<Topology>>>) {
+function estateTopologyState(
+  scope: ApiScope,
+  cache: Map<string, Promise<RequestState<Topology>>>,
+  signal?: AbortSignal
+) {
   const key = [scope.baseUrl, scope.org, scope.project, scope.environment].join("\u0000");
   const existing = cache.get(key);
   if (existing) {
     return existing;
   }
-  const request = state(apiGet<Topology>(scope, `/api/v1/inventory/topology?${query(scope, false)}`), defaults.topology);
+  const request = state(apiGet<Topology>(scope, `/api/v1/inventory/topology?${query(scope, false)}`, signal), defaults.topology);
   cache.set(key, request);
   return request;
 }

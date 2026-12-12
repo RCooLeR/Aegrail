@@ -1,6 +1,6 @@
 import { Button, Field, Input, Modal, Select } from "@rcooler/react-ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { loadTrafficRequests } from "../../api";
+import { loadTrafficRequests, mapWithConcurrency } from "../../api";
 import type { InstanceModel } from "../../estate";
 import type { TrafficLiveRequest } from "../../types";
 import type { TrafficTimeframe } from "../types";
@@ -49,6 +49,9 @@ export function LiveTrafficPanel({
   const [busyIP, setBusyIP] = useState("");
   const [selectedRequest, setSelectedRequest] = useState<LiveRequestRow | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+  const rowsByScopeRef = useRef<Map<string, { rows: LiveRequestRow[]; lastSuccessAt: Date }>>(new Map());
+  const errorsByScopeRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(searchInput), 250);
@@ -61,10 +64,20 @@ export function LiveTrafficPanel({
   // once with app="" instead of fanning out 18+ separate queries across the same environment.
   const queryTargets = useMemo(() => {
     if (isNodeFiltered) {
-      return targets.map((instance) => ({ includeApp: true, instance }));
+      return targets.map((instance) => ({
+        includeApp: true,
+        instance,
+        scopeKey: [
+          instance.scope.baseUrl,
+          instance.scope.org,
+          instance.scope.project,
+          instance.scope.environment,
+          instance.scope.app
+        ].join("\u0000")
+      }));
     }
     const seen = new Set<string>();
-    const list: Array<{ includeApp: boolean; instance: InstanceModel }> = [];
+    const list: Array<{ includeApp: boolean; instance: InstanceModel; scopeKey: string }> = [];
     for (const instance of targets) {
       const envKey = [
         instance.scope.baseUrl,
@@ -74,10 +87,15 @@ export function LiveTrafficPanel({
       ].join("\u0000");
       if (seen.has(envKey)) continue;
       seen.add(envKey);
-      list.push({ includeApp: false, instance });
+      list.push({ includeApp: false, instance, scopeKey: envKey });
     }
     return list;
   }, [isNodeFiltered, targets]);
+
+  const queryTargetsSignature = useMemo(
+    () => queryTargets.map((item) => item.scopeKey).sort().join("\u0001"),
+    [queryTargets]
+  );
 
   const instanceByScopeAndApp = useMemo(() => {
     const map = new Map<string, InstanceModel>();
@@ -96,23 +114,73 @@ export function LiveTrafficPanel({
     return map;
   }, [targets]);
 
+  const queryTargetsRef = useRef(queryTargets);
+  queryTargetsRef.current = queryTargets;
+  const instanceByScopeAndAppRef = useRef(instanceByScopeAndApp);
+  instanceByScopeAndAppRef.current = instanceByScopeAndApp;
+
+  const publishMergedRows = useCallback(() => {
+    const merged: LiveRequestRow[] = [];
+    const seenIDs = new Set<string>();
+    let newestSuccess: Date | null = null;
+    for (const entry of rowsByScopeRef.current.values()) {
+      if (!newestSuccess || entry.lastSuccessAt > newestSuccess) {
+        newestSuccess = entry.lastSuccessAt;
+      }
+      for (const row of entry.rows) {
+        if (seenIDs.has(row.request.event_id)) continue;
+        seenIDs.add(row.request.event_id);
+        merged.push(row);
+      }
+    }
+    merged.sort((left, right) => {
+      const diff = new Date(right.request.event_time).getTime() - new Date(left.request.event_time).getTime();
+      return diff !== 0 ? diff : right.request.event_id.localeCompare(left.request.event_id);
+    });
+    setRows(merged.slice(0, 150));
+    if (newestSuccess) {
+      setLastUpdatedAt(newestSuccess);
+    }
+    setError(Array.from(new Set(errorsByScopeRef.current.values())).join(" "));
+  }, []);
+
   const fetchLiveRequests = useCallback(async (silent = false) => {
-    if (queryTargets.length === 0) {
+    const currentTargets = queryTargetsRef.current;
+    if (currentTargets.length === 0) {
+      rowsByScopeRef.current.clear();
+      errorsByScopeRef.current.clear();
       setRows([]);
       setError("");
       return;
     }
-    abortRef.current?.abort();
+    if (silent && inFlightRef.current) {
+      return;
+    }
+    if (!silent) {
+      abortRef.current?.abort();
+    }
     const controller = new AbortController();
     abortRef.current = controller;
+    inFlightRef.current = true;
     if (!silent) {
       setLoading(true);
+      rowsByScopeRef.current.clear();
+      errorsByScopeRef.current.clear();
+      setError("");
     }
-    setError("");
     const range = trafficTimeRange(timeframe);
+    const activeScopeKeys = new Set(currentTargets.map((item) => item.scopeKey));
+    for (const key of Array.from(rowsByScopeRef.current.keys())) {
+      if (!activeScopeKeys.has(key)) {
+        rowsByScopeRef.current.delete(key);
+        errorsByScopeRef.current.delete(key);
+      }
+    }
     try {
-      const results = await Promise.all(
-        queryTargets.map(async ({ includeApp, instance }) => {
+      await mapWithConcurrency(
+        currentTargets,
+        3,
+        async ({ includeApp, instance, scopeKey }) => {
           try {
             const response = await loadTrafficRequests(
               instance.scope,
@@ -125,63 +193,45 @@ export function LiveTrafficPanel({
               },
               controller.signal
             );
-            return { instance, requests: response.requests ?? [] };
+            if (controller.signal.aborted) {
+              return;
+            }
+            const lookup = instanceByScopeAndAppRef.current;
+            const scopeRows: LiveRequestRow[] = (response.requests ?? []).map((request) => {
+              const matchedInstance = request.app_slug
+                ? lookup.get(
+                    [
+                      instance.scope.baseUrl,
+                      instance.scope.org,
+                      instance.scope.project,
+                      instance.scope.environment,
+                      request.app_slug
+                    ].join("\u0000")
+                  ) ?? instance
+                : instance;
+              return { instance: matchedInstance, request };
+            });
+            rowsByScopeRef.current.set(scopeKey, { rows: scopeRows, lastSuccessAt: new Date() });
+            errorsByScopeRef.current.delete(scopeKey);
+            publishMergedRows();
           } catch (err) {
             if (controller.signal.aborted) {
-              return { instance, requests: [] as TrafficLiveRequest[] };
+              return;
             }
-            return {
-              error: err instanceof Error ? err.message : String(err),
-              instance,
-              requests: [] as TrafficLiveRequest[]
-            };
+            errorsByScopeRef.current.set(scopeKey, err instanceof Error ? err.message : String(err));
+            publishMergedRows();
           }
-        })
+        },
+        controller.signal
       );
-      if (controller.signal.aborted) return;
-
-      const merged: LiveRequestRow[] = [];
-      const seenIDs = new Set<string>();
-      const errors: string[] = [];
-      for (const result of results) {
-        if (result.error) {
-          errors.push(result.error);
-        }
-        for (const request of result.requests) {
-          if (seenIDs.has(request.event_id)) continue;
-          seenIDs.add(request.event_id);
-          const matchedInstance = request.app_slug
-            ? instanceByScopeAndApp.get(
-                [
-                  result.instance.scope.baseUrl,
-                  result.instance.scope.org,
-                  result.instance.scope.project,
-                  result.instance.scope.environment,
-                  request.app_slug
-                ].join("\u0000")
-              ) ?? result.instance
-            : result.instance;
-          merged.push({ instance: matchedInstance, request });
-        }
-      }
-      merged.sort((left, right) => {
-        const diff = new Date(right.request.event_time).getTime() - new Date(left.request.event_time).getTime();
-        return diff !== 0 ? diff : right.request.event_id.localeCompare(left.request.event_id);
-      });
-      setRows(merged.slice(0, 150));
-      setLastUpdatedAt(new Date());
-      if (errors.length > 0) {
-        setError(Array.from(new Set(errors)).join(" "));
-      }
     } finally {
-      if (!controller.signal.aborted) {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        inFlightRef.current = false;
         setLoading(false);
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-        }
       }
     }
-  }, [actionFilter, effectiveSearch, instanceByScopeAndApp, queryTargets, timeframe]);
+  }, [actionFilter, effectiveSearch, publishMergedRows, queryTargetsSignature, timeframe]);
 
   useEffect(() => {
     if (!active) return;

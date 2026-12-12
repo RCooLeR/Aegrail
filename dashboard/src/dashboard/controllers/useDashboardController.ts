@@ -18,6 +18,7 @@ import {
   loadTrafficBots,
   loadTrafficIPDetail,
   loadTrafficUserAgentDetail,
+  mapWithConcurrency,
   signOutHubUser,
   subscribeEstateStream,
   saveScope,
@@ -116,7 +117,11 @@ export function useDashboardController() {
   const [trafficUserAgentDetailError, setTrafficUserAgentDetailError] = useState("");
   const [trafficPolicyLoading, setTrafficPolicyLoading] = useState(false);
   const [trafficTimeframe, setTrafficTimeframeState] = useState<TrafficTimeframe>(() => loadTrafficTimeframe());
+  const [trafficRefreshVersion, setTrafficRefreshVersion] = useState(0);
   const refreshToken = useRef(0);
+  const refreshInFlight = useRef(false);
+  const refreshAbortController = useRef<AbortController | null>(null);
+  const pendingRefresh = useRef<{ scope: ApiScope; refreshIssueQueue: boolean; activeView: ViewKey } | null>(null);
   const issueQueueAbortController = useRef<AbortController | null>(null);
   const issueQueueGeneration = useRef(0);
   const issueQueuePageSizeRef = useRef<IssueQueuePageSize>(issueQueuePageSize);
@@ -151,15 +156,30 @@ export function useDashboardController() {
     }
   }
 
-  async function refresh(activeScope = scope, refreshIssueQueue = true, activeView: ViewKey = view) {
+  async function refresh(activeScope = scope, refreshIssueQueue = true, activeView: ViewKey = view, force = false) {
+    if (refreshInFlight.current && !force) {
+      pendingRefresh.current = {
+        scope: activeScope,
+        refreshIssueQueue: (pendingRefresh.current?.refreshIssueQueue ?? false) || refreshIssueQueue,
+        activeView
+      };
+      return;
+    }
+    if (force) {
+      refreshAbortController.current?.abort();
+    }
+    const controller = new AbortController();
+    refreshAbortController.current = controller;
+    refreshInFlight.current = true;
     const token = ++refreshToken.current;
     setLoading(true);
     try {
       const data = await loadEstateDashboard(activeScope, {
         includeTimeline: activeView === "signals" || activeView === "issue",
-        includeBrowser: activeView === "browser"
+        includeBrowser: activeView === "browser",
+        signal: controller.signal
       });
-      if (token === refreshToken.current) {
+      if (token === refreshToken.current && !controller.signal.aborted) {
         setEstate((current) => buildEstateModel(mergeRefreshedSnapshots(current, data.instances)));
         setInventory(data.scopes.data);
         setRules(data.rules.data);
@@ -170,14 +190,23 @@ export function useDashboardController() {
       }
     } finally {
       if (token === refreshToken.current) {
+        refreshInFlight.current = false;
+        if (refreshAbortController.current === controller) {
+          refreshAbortController.current = null;
+        }
         setLoading(false);
+        const queued = pendingRefresh.current;
+        pendingRefresh.current = null;
+        if (queued && !controller.signal.aborted) {
+          void refresh(queued.scope, queued.refreshIssueQueue, queued.activeView, false);
+        }
       }
     }
   }
 
   const refreshVisibleDashboard = useEffectEvent(() => {
     if (document.visibilityState === "visible") {
-      void refresh(scope, issueQueuePageSize !== "all", view);
+      void refresh(scope, issueQueuePageSize !== "all", view, false);
     }
   });
 
@@ -189,7 +218,7 @@ export function useDashboardController() {
     if (authLoading || !auth?.dashboard_ready) {
       return;
     }
-    void refresh(scope, true, view);
+    void refresh(scope, true, view, true);
     let sseTimer: number | null = null;
     const unsubscribeStream = subscribeEstateStream(scope, (event) => {
       if (document.visibilityState !== "visible") {
@@ -214,6 +243,7 @@ export function useDashboardController() {
       unsubscribeStream();
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", refreshVisibleDashboard);
+      refreshAbortController.current?.abort();
     };
   }, [auth?.dashboard_ready, authLoading, scope]);
 
@@ -222,7 +252,7 @@ export function useDashboardController() {
       return;
     }
     if (view === "signals" || view === "browser" || view === "issue") {
-      void refresh(scope, false, view);
+      void refresh(scope, false, view, true);
     }
   }, [view]);
 
@@ -395,13 +425,13 @@ export function useDashboardController() {
     let cancelled = false;
     setDeploymentLoading(true);
     setDeploymentError("");
-    Promise.all(deploymentTargets.map(async (instance) => {
+    mapWithConcurrency(deploymentTargets, 4, async (instance) => {
       try {
         return { deployments: await loadDeployments(instance.scope), instance };
       } catch (error) {
         return { error: error instanceof Error ? error.message : String(error), instance };
       }
-    }))
+    })
       .then((results) => {
         if (cancelled) return;
         const successfulScopeKeys = new Set(results.flatMap((result) => result.deployments !== undefined
@@ -452,37 +482,57 @@ export function useDashboardController() {
       setTrafficError("");
     }
 
-    Promise.all(trafficTargets.map(async (instance) => {
-      try {
-        const data = loadBots
-          ? await loadTrafficBots(instance.scope, range, abortController.signal)
-          : await loadTraffic(instance.scope, range, abortController.signal);
-        return { data, instance };
-      } catch (error) {
-        return {
-          error: error instanceof Error ? error.message : String(error),
-          instance
-        };
+    const settledByScope = new Map<string, TrafficScopeData | TrafficBotsScopeData>();
+    const errorsByScope = new Map<string, string>();
+    const publishProgress = () => {
+      if (abortController.signal.aborted) {
+        return;
       }
-    }))
-      .then((results) => {
-        if (abortController.signal.aborted) {
-          return;
+      const errors = Array.from(new Set(errorsByScope.values())).join(" ");
+      if (loadBots) {
+        setTrafficBotsScopes(Array.from(settledByScope.values()) as TrafficBotsScopeData[]);
+        setTrafficBotsError(errors);
+      } else {
+        setTrafficScopes(Array.from(settledByScope.values()) as TrafficScopeData[]);
+        setTrafficError(errors);
+      }
+    };
+
+    mapWithConcurrency(
+      trafficTargets,
+      3,
+      async (instance) => {
+        const key = trafficScopeKey(instance.scope);
+        try {
+          const data = loadBots
+            ? await loadTrafficBots(instance.scope, range, abortController.signal)
+            : await loadTraffic(instance.scope, range, abortController.signal);
+          if (abortController.signal.aborted) {
+            return { instance };
+          }
+          settledByScope.set(key, { instance, traffic: data } as TrafficScopeData | TrafficBotsScopeData);
+          errorsByScope.delete(key);
+          publishProgress();
+          return { data, instance };
+        } catch (error) {
+          if (abortController.signal.aborted) {
+            return { instance };
+          }
+          errorsByScope.set(
+            key,
+            `${instance.companyName} / ${instance.projectName}: ${error instanceof Error ? error.message : String(error)}`
+          );
+          publishProgress();
+          return {
+            error: error instanceof Error ? error.message : String(error),
+            instance
+          };
         }
-        const errors = results.flatMap((result) => result.error
-          ? [`${result.instance.companyName} / ${result.instance.projectName}: ${result.error}`]
-          : []);
-        if (loadBots) {
-          setTrafficBotsScopes(results.flatMap((result) => result.data
-            ? [{ instance: result.instance, traffic: result.data as TrafficBotsScopeData["traffic"] }]
-            : []));
-          setTrafficBotsError(Array.from(new Set(errors)).join(" "));
-        } else {
-          setTrafficScopes(results.flatMap((result) => result.data
-            ? [{ instance: result.instance, traffic: result.data as TrafficScopeData["traffic"] }]
-            : []));
-          setTrafficError(Array.from(new Set(errors)).join(" "));
-        }
+      },
+      abortController.signal
+    )
+      .then(() => {
+        publishProgress();
       })
       .finally(() => {
         if (abortController.signal.aborted) {
@@ -496,7 +546,7 @@ export function useDashboardController() {
       });
 
     return () => abortController.abort();
-  }, [auth?.dashboard_ready, authLoading, lastLoadedAt, trafficTargetSignature, trafficTimeframe, view]);
+  }, [auth?.dashboard_ready, authLoading, trafficRefreshVersion, trafficTargetSignature, trafficTimeframe, view]);
 
   useEffect(() => {
     if (authLoading || !auth?.dashboard_ready || view !== "issues") {
@@ -670,8 +720,10 @@ export function useDashboardController() {
       setIssueQueueProgressByInstance({});
     }
     try {
-      const results: Array<{ error?: string; instanceKey: string; state?: FilteredFindingsPage }> = await Promise.all(
-        issueScopeInstances.map(async (instance) => {
+      const results: Array<{ error?: string; instanceKey: string; state?: FilteredFindingsPage }> = await mapWithConcurrency(
+        issueScopeInstances,
+        4,
+        async (instance) => {
           try {
             const query = issueFindingsQuery(instance, issueQueueStatus, filters.severity, debouncedIssueQuery, requestLimit);
             const state = await loadIssueQueueScopeFromStart(
@@ -703,7 +755,8 @@ export function useDashboardController() {
               state: preserveOnError ? previous[instance.key] : undefined
             };
           }
-        })
+        },
+        abortController.signal
       );
       if (generation !== issueQueueGeneration.current) {
         return;
@@ -1344,7 +1397,12 @@ export function useDashboardController() {
     loading,
     nextIssueQueuePage,
     previousIssueQueuePage,
-    refresh: () => void refresh(),
+    refresh: () => {
+      void refresh(scope, true, view, true);
+      if (view === "traffic" || view === "bots") {
+        setTrafficRefreshVersion((current) => current + 1);
+      }
+    },
     browserScriptRows,
     ruleByID,
     rules,
