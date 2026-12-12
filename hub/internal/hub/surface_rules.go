@@ -27,15 +27,13 @@ func (h *Hub) EvaluateSurfaceAndInventoryEvents(ctx context.Context, orgID, proj
 		return nil
 	}
 
-	existing, err := h.findings.ListHubFindings(ctx, envID, "", 1000)
+	openTLSExpiring, err := h.listOpenHubFindingsByRule(ctx, envID, "surface-tls-expiring")
 	if err != nil {
 		return wrapStorageError(err)
 	}
-	openTLSExpiring := map[string]domain.HubFinding{}
-	for _, f := range existing {
-		if f.RuleID == "surface-tls-expiring" && (strings.TrimSpace(f.Status) == "" || f.Status == "open") {
-			openTLSExpiring[f.DedupeKey] = f
-		}
+	recentTLSExpiring, err := h.listRecentHubFindingsByRule(ctx, envID, "surface-tls-expiring")
+	if err != nil {
+		return wrapStorageError(err)
 	}
 
 	var toSave []domain.HubFinding
@@ -51,7 +49,32 @@ func (h *Hub) EvaluateSurfaceAndInventoryEvents(ctx context.Context, orgID, proj
 			daysRemaining, hasDays := payloadIntAny(ev.Payload, "days_remaining")
 			expiring := payloadBoolAny(ev.Payload, "expiring") || (hasDays && daysRemaining <= 14)
 			changed := payloadBoolAny(ev.Payload, "changed")
-			expDedupe := "surface-tls-expiring-" + target
+			baseExpDedupe := "surface-tls-expiring-" + target
+			certEpoch := strings.TrimSpace(firstNonEmpty(
+				payloadStringAny(ev.Payload, "sha256_fingerprint", ""),
+				payloadStringAny(ev.Payload, "not_after", ""),
+			))
+			expDedupe := baseExpDedupe
+			if certEpoch != "" {
+				expDedupe = baseExpDedupe + "-" + certEpoch
+			} else {
+				var latestForTarget *domain.HubFinding
+				for i := range recentTLSExpiring {
+					if !tlsExpiringFindingMatchesTarget(recentTLSExpiring[i], target) {
+						continue
+					}
+					if latestForTarget == nil || recentTLSExpiring[i].LastEventAt.After(latestForTarget.LastEventAt) {
+						latestForTarget = &recentTLSExpiring[i]
+					}
+				}
+				if latestForTarget != nil {
+					if latestForTarget.Status == "resolved" && latestForTarget.StatusActor == "hub-surface" {
+						expDedupe = baseExpDedupe + "-" + ts.Format("20060102T150405Z")
+					} else {
+						expDedupe = latestForTarget.DedupeKey
+					}
+				}
+			}
 			if expiring {
 				sev := domain.SeverityMedium
 				if daysRemaining <= 7 {
@@ -74,14 +97,19 @@ func (h *Hub) EvaluateSurfaceAndInventoryEvents(ctx context.Context, orgID, proj
 					LastEventAt:    ts,
 					Metadata:       ruleMetadata("surface-tls-expiring", ev.Payload),
 				})
-			} else if open, ok := openTLSExpiring[expDedupe]; ok {
-				if _, err := h.findings.UpdateHubFindingStatus(ctx, open.ID, envID, domain.HubFindingStatusUpdate{
-					Status: "resolved",
-					Reason: "tls_renewed",
-					Note:   fmt.Sprintf("TLS certificate for %s now has %d day(s) remaining.", target, daysRemaining),
-					Actor:  "hub-surface",
-				}); err != nil {
-					return wrapStorageError(err)
+			} else {
+				for _, open := range openTLSExpiring {
+					if !tlsExpiringFindingMatchesTarget(open, target) {
+						continue
+					}
+					if _, err := h.findings.UpdateHubFindingStatus(ctx, open.ID, envID, domain.HubFindingStatusUpdate{
+						Status: "resolved",
+						Reason: "tls_renewed",
+						Note:   fmt.Sprintf("TLS certificate for %s now has %d day(s) remaining.", target, daysRemaining),
+						Actor:  "hub-surface",
+					}); err != nil {
+						return wrapStorageError(err)
+					}
 				}
 			}
 			if changed {
@@ -213,4 +241,16 @@ func payloadIntAny(payload map[string]any, key string) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func tlsExpiringFindingMatchesTarget(f domain.HubFinding, target string) bool {
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(payloadStringAny(f.Metadata, "domain", "")), trimmed) {
+		return true
+	}
+	base := "surface-tls-expiring-" + trimmed
+	return f.DedupeKey == base || strings.HasPrefix(f.DedupeKey, base+"-")
 }

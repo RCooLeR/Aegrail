@@ -19,6 +19,10 @@ type IngestTimelineEventTypeRepository interface {
 	ListTimelineEventsByTypes(ctx context.Context, environmentID domain.ID, appID domain.ID, since time.Time, eventTypes []string, limit int) ([]domain.TimelineEvent, error)
 }
 
+type IngestTimelineEventWindowRepository interface {
+	ListTimelineEventsByTypesInWindow(ctx context.Context, environmentID domain.ID, appID domain.ID, since time.Time, until time.Time, eventTypes []string, limit int) ([]domain.TimelineEvent, error)
+}
+
 type IngestCorrelationTimelineRepository interface {
 	ListCorrelationTimelineEvents(ctx context.Context, environmentID domain.ID, appID domain.ID, since time.Time, limit int) ([]domain.TimelineEvent, error)
 }

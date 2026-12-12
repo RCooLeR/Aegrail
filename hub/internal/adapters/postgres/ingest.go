@@ -711,6 +711,130 @@ func (r *IngestRepository) ListTimelineEventsByTypes(ctx context.Context, enviro
 	return items, rows.Err()
 }
 
+func (r *IngestRepository) ListTimelineEventsByTypesInWindow(ctx context.Context, environmentID domain.ID, appID domain.ID, since time.Time, until time.Time, eventTypes []string, limit int) ([]domain.TimelineEvent, error) {
+	if until.IsZero() {
+		return r.ListTimelineEventsByTypes(ctx, environmentID, appID, since, eventTypes, limit)
+	}
+	if limit <= 0 {
+		limit = 1000
+	}
+	if limit > 10000 {
+		limit = 10000
+	}
+	if since.IsZero() {
+		since = time.Unix(0, 0).UTC()
+	}
+	types := make([]string, 0, len(eventTypes))
+	seen := map[string]struct{}{}
+	for _, eventType := range eventTypes {
+		eventType = strings.TrimSpace(eventType)
+		if eventType == "" || eventType == "traffic.request" {
+			continue
+		}
+		if _, ok := seen[eventType]; ok {
+			continue
+		}
+		seen[eventType] = struct{}{}
+		types = append(types, eventType)
+	}
+	if len(types) == 0 {
+		return []domain.TimelineEvent{}, nil
+	}
+	const environmentQuery = `
+		WITH recent_events AS (
+		SELECT e.id::text, e.batch_id::text, e.organization_id::text, e.project_id::text,
+			e.environment_id::text, coalesce(e.app_id::text, ''), coalesce(ma.slug::text, ''),
+			coalesce(e.service_id::text, ''), coalesce(s.slug::text, ''),
+			e.host_id::text, h.slug::text, h.hostname, e.agent_id::text, a.agent_id::text,
+			e.event_time, e.received_at, e.event_type, e.target, e.severity, e.message,
+			e.region, e.labels, e.payload, e.created_at
+		FROM hub_ingest_events e
+		LEFT JOIN monitored_apps ma ON ma.id = e.app_id
+		LEFT JOIN services s ON s.id = e.service_id
+		INNER JOIN hosts h ON h.id = e.host_id
+		INNER JOIN agents a ON a.id = e.agent_id
+		WHERE e.environment_id = $1
+			AND e.event_time >= $2
+			AND e.event_time <= $3
+			AND e.event_type = ANY($4::text[])
+		ORDER BY e.event_time DESC, e.created_at DESC
+		LIMIT $5
+		)
+		SELECT * FROM recent_events
+		ORDER BY event_time ASC, created_at ASC
+	`
+	const appQuery = `
+		WITH recent_events AS (
+		SELECT e.id::text, e.batch_id::text, e.organization_id::text, e.project_id::text,
+			e.environment_id::text, coalesce(e.app_id::text, ''), coalesce(ma.slug::text, ''),
+			coalesce(e.service_id::text, ''), coalesce(s.slug::text, ''),
+			e.host_id::text, h.slug::text, h.hostname, e.agent_id::text, a.agent_id::text,
+			e.event_time, e.received_at, e.event_type, e.target, e.severity, e.message,
+			e.region, e.labels, e.payload, e.created_at
+		FROM hub_ingest_events e
+		LEFT JOIN monitored_apps ma ON ma.id = e.app_id
+		LEFT JOIN services s ON s.id = e.service_id
+		INNER JOIN hosts h ON h.id = e.host_id
+		INNER JOIN agents a ON a.id = e.agent_id
+		WHERE e.environment_id = $1
+			AND e.app_id = $2::uuid
+			AND e.event_time >= $3
+			AND e.event_time <= $4
+			AND e.event_type = ANY($5::text[])
+		ORDER BY e.event_time DESC, e.created_at DESC
+		LIMIT $6
+		)
+		SELECT * FROM recent_events
+		ORDER BY event_time ASC, created_at ASC
+	`
+	query := environmentQuery
+	args := []any{environmentID, since.UTC(), until.UTC(), types, limit}
+	if strings.TrimSpace(string(appID)) != "" {
+		query = appQuery
+		args = []any{environmentID, string(appID), since.UTC(), until.UTC(), types, limit}
+	}
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []domain.TimelineEvent
+	for rows.Next() {
+		var item domain.TimelineEvent
+		if err := rows.Scan(
+			&item.ID,
+			&item.BatchID,
+			&item.OrganizationID,
+			&item.ProjectID,
+			&item.EnvironmentID,
+			&item.AppID,
+			&item.AppSlug,
+			&item.ServiceID,
+			&item.ServiceSlug,
+			&item.HostID,
+			&item.HostSlug,
+			&item.Hostname,
+			&item.AgentID,
+			&item.AgentExternalID,
+			&item.EventTime,
+			&item.ReceivedAt,
+			&item.EventType,
+			&item.Target,
+			&item.Severity,
+			&item.Message,
+			&item.Region,
+			&item.Labels,
+			&item.Payload,
+			&item.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 // ListLatestCoverageEvents returns only the newest agent.config.coverage event
 // per (agent, site_slug) in the requested scope, avoiding full-history JSONB
 // scans on every dashboard refresh.

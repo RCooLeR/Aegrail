@@ -129,6 +129,41 @@ func TestEvaluateAgentLivenessRaisesAndAutoResolves(t *testing.T) {
 	if res2.Stale != 0 || res2.AutoResolved != 1 {
 		t.Fatalf("recovery result = %+v", res2)
 	}
+
+	// Second outage later must open a fresh active finding rather than remaining resolved.
+	secondNow := now.Add(time.Hour)
+	res3, err := h.EvaluateAgentLiveness(ctx, secondNow, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("EvaluateAgentLiveness second outage: %v", err)
+	}
+	if res3.Stale != 1 || res3.Raised != 1 {
+		t.Fatalf("second outage result = %+v", res3)
+	}
+	var envID domain.ID
+	for _, env := range inventory.environments {
+		envID = env.ID
+		break
+	}
+	all, err := findings.ListHubFindings(ctx, envID, "", 20)
+	if err != nil {
+		t.Fatalf("ListHubFindings: %v", err)
+	}
+	openCount := 0
+	resolvedCount := 0
+	for _, item := range all {
+		if item.RuleID != "agent-heartbeat-stale" {
+			continue
+		}
+		switch item.Status {
+		case "", "open":
+			openCount++
+		case "resolved":
+			resolvedCount++
+		}
+	}
+	if openCount != 1 || resolvedCount != 1 {
+		t.Fatalf("after second outage: open=%d resolved=%d (findings=%+v), want 1 open and 1 resolved", openCount, resolvedCount, all)
+	}
 }
 
 func TestEvaluateCollectorCoverageEventsRaisesAndAutoResolves(t *testing.T) {
@@ -169,5 +204,29 @@ func TestEvaluateCollectorCoverageEventsRaisesAndAutoResolves(t *testing.T) {
 	list, _ = findings.ListHubFindings(ctx, "env-1", "", 10)
 	if len(list) != 1 || list[0].Status != "resolved" {
 		t.Fatalf("findings after recovery = %+v", list)
+	}
+
+	// A second degradation after auto-recovery must open a fresh open finding.
+	degradedAgain := []domain.IngestEvent{{
+		EventType: "agent.config.coverage",
+		EventTime: now.Add(5 * time.Minute),
+		Target:    "main-web",
+		Payload: map[string]any{
+			"site":     map[string]any{"slug": "main-web"},
+			"coverage": map[string]any{"level": "degraded", "failed_collectors": []any{"nginx-access"}},
+		},
+	}}
+	if err := h.EvaluateCollectorCoverageEvents(ctx, "org-1", "proj-1", "env-1", "app-1", degradedAgain); err != nil {
+		t.Fatalf("degradedAgain: %v", err)
+	}
+	list, _ = findings.ListHubFindings(ctx, "env-1", "", 10)
+	openCount := 0
+	for _, item := range list {
+		if item.Status == "" || item.Status == "open" {
+			openCount++
+		}
+	}
+	if openCount != 1 {
+		t.Fatalf("expected 1 open finding after second coverage degradation, got %d (%+v)", openCount, list)
 	}
 }

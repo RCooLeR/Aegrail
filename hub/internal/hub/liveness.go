@@ -7,7 +7,110 @@ import (
 	"time"
 
 	"github.com/rcooler/aegrail/hub/internal/domain"
+	"github.com/rcooler/aegrail/hub/internal/ports"
 )
+
+func (h *Hub) listOpenHubFindingsByRule(ctx context.Context, envID domain.ID, ruleID string) ([]domain.HubFinding, error) {
+	if h == nil || h.findings == nil {
+		return nil, nil
+	}
+	if pageRepo, ok := h.findings.(ports.HubFindingPageRepository); ok {
+		var (
+			matched []domain.HubFinding
+			after   *ports.HubFindingPageCursor
+		)
+		for range 20 {
+			page, err := pageRepo.ListHubFindingsPage(ctx, envID, "", ports.HubFindingPageOptions{
+				Limit:       500,
+				Statuses:    []string{"open"},
+				After:       after,
+				SkipSummary: true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			for _, f := range page.Findings {
+				if f.RuleID == ruleID {
+					matched = append(matched, f)
+				}
+			}
+			if !page.HasMore || len(page.Findings) == 0 {
+				break
+			}
+			last := page.Findings[len(page.Findings)-1]
+			after = &ports.HubFindingPageCursor{CreatedAt: last.CreatedAt, ID: last.ID}
+		}
+		return matched, nil
+	}
+	existing, err := h.findings.ListHubFindings(ctx, envID, "", 5000)
+	if err != nil {
+		return nil, err
+	}
+	var matched []domain.HubFinding
+	for _, f := range existing {
+		if f.RuleID == ruleID && (strings.TrimSpace(f.Status) == "" || f.Status == "open") {
+			matched = append(matched, f)
+		}
+	}
+	return matched, nil
+}
+
+func (h *Hub) listRecentHubFindingsByRule(ctx context.Context, envID domain.ID, ruleID string) ([]domain.HubFinding, error) {
+	if h == nil || h.findings == nil {
+		return nil, nil
+	}
+	if pageRepo, ok := h.findings.(ports.HubFindingPageRepository); ok {
+		page, err := pageRepo.ListHubFindingsPage(ctx, envID, "", ports.HubFindingPageOptions{
+			Limit:       500,
+			SkipSummary: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		var matched []domain.HubFinding
+		for _, f := range page.Findings {
+			if f.RuleID == ruleID {
+				matched = append(matched, f)
+			}
+		}
+		return matched, nil
+	}
+	existing, err := h.findings.ListHubFindings(ctx, envID, "", 5000)
+	if err != nil {
+		return nil, err
+	}
+	var matched []domain.HubFinding
+	for _, f := range existing {
+		if f.RuleID == ruleID {
+			matched = append(matched, f)
+		}
+	}
+	return matched, nil
+}
+
+func agentStaleFindingMatchesAgent(f domain.HubFinding, agentID string) bool {
+	trimmed := strings.TrimSpace(agentID)
+	if trimmed == "" {
+		return false
+	}
+	if payloadStringAny(f.Metadata, "agent_id", "") == trimmed {
+		return true
+	}
+	base := "agent-stale-" + trimmed
+	return f.DedupeKey == base || strings.HasPrefix(f.DedupeKey, base+"-")
+}
+
+func coverageFindingMatchesSite(f domain.HubFinding, siteSlug string) bool {
+	trimmed := strings.TrimSpace(siteSlug)
+	if trimmed == "" {
+		return false
+	}
+	if payloadStringAny(f.Metadata, "site_slug", "") == trimmed {
+		return true
+	}
+	base := "collector-coverage-" + trimmed
+	return f.DedupeKey == base || strings.HasPrefix(f.DedupeKey, base+"-")
+}
 
 type AgentLivenessResult struct {
 	Checked      int
@@ -50,15 +153,9 @@ func (h *Hub) EvaluateAgentLiveness(ctx context.Context, now time.Time, staleAft
 	for _, orgScope := range tree.Organizations {
 		for _, projScope := range orgScope.Projects {
 			for _, envScope := range projScope.Environments {
-				existing, err := h.findings.ListHubFindings(ctx, envScope.Environment.ID, "", 1000)
+				openStale, err := h.listOpenHubFindingsByRule(ctx, envScope.Environment.ID, "agent-heartbeat-stale")
 				if err != nil {
 					return result, wrapStorageError(err)
-				}
-				openByDedupe := map[string]domain.HubFinding{}
-				for _, f := range existing {
-					if f.RuleID == "agent-heartbeat-stale" && (strings.TrimSpace(f.Status) == "" || f.Status == "open") {
-						openByDedupe[f.DedupeKey] = f
-					}
 				}
 				var primaryAppID domain.ID
 				if len(envScope.Apps) > 0 {
@@ -71,8 +168,11 @@ func (h *Hub) EvaluateAgentLiveness(ctx context.Context, now time.Time, staleAft
 							continue
 						}
 						result.Checked++
-						dedupeKey := "agent-stale-" + strings.TrimSpace(ag.AgentID)
 						lastSeen := ag.LastSeenAt.UTC()
+						// Key each outage by the agent's frozen last_seen timestamp so it
+						// stays stable throughout one outage (preserving manual triage) and
+						// creates a fresh open finding + notification on a subsequent outage.
+						dedupeKey := "agent-stale-" + strings.TrimSpace(ag.AgentID) + "-" + lastSeen.Format("20060102T150405Z")
 						if lastSeen.Before(cutoff) {
 							result.Stale++
 							age := now.Sub(lastSeen).Round(time.Second)
@@ -99,16 +199,21 @@ func (h *Hub) EvaluateAgentLiveness(ctx context.Context, now time.Time, staleAft
 									"seconds_since_seen": int64(age / time.Second),
 								}),
 							})
-						} else if openFinding, ok := openByDedupe[dedupeKey]; ok {
-							if _, err := h.findings.UpdateHubFindingStatus(ctx, openFinding.ID, envScope.Environment.ID, domain.HubFindingStatusUpdate{
-								Status: "resolved",
-								Reason: "agent_recovered",
-								Note:   fmt.Sprintf("Agent %s resumed reporting at %s.", ag.AgentID, lastSeen.Format(time.RFC3339)),
-								Actor:  "hub-liveness",
-							}); err != nil {
-								return result, wrapStorageError(err)
+						} else {
+							for _, openFinding := range openStale {
+								if !agentStaleFindingMatchesAgent(openFinding, ag.AgentID) {
+									continue
+								}
+								if _, err := h.findings.UpdateHubFindingStatus(ctx, openFinding.ID, envScope.Environment.ID, domain.HubFindingStatusUpdate{
+									Status: "resolved",
+									Reason: "agent_recovered",
+									Note:   fmt.Sprintf("Agent %s resumed reporting at %s.", ag.AgentID, lastSeen.Format(time.RFC3339)),
+									Actor:  "hub-liveness",
+								}); err != nil {
+									return result, wrapStorageError(err)
+								}
+								result.AutoResolved++
 							}
-							result.AutoResolved++
 						}
 					}
 				}
@@ -141,15 +246,13 @@ func (h *Hub) EvaluateCollectorCoverageEvents(ctx context.Context, orgID, projec
 	if len(coverageEvents) == 0 {
 		return nil
 	}
-	existing, err := h.findings.ListHubFindings(ctx, envID, "", 1000)
+	openCoverage, err := h.listOpenHubFindingsByRule(ctx, envID, "collector-coverage-degraded")
 	if err != nil {
 		return wrapStorageError(err)
 	}
-	openByDedupe := map[string]domain.HubFinding{}
-	for _, f := range existing {
-		if f.RuleID == "collector-coverage-degraded" && (strings.TrimSpace(f.Status) == "" || f.Status == "open") {
-			openByDedupe[f.DedupeKey] = f
-		}
+	recentCoverage, err := h.listRecentHubFindingsByRule(ctx, envID, "collector-coverage-degraded")
+	if err != nil {
+		return wrapStorageError(err)
 	}
 	var toSave []domain.HubFinding
 	for _, ev := range coverageEvents {
@@ -168,12 +271,31 @@ func (h *Hub) EvaluateCollectorCoverageEvents(ctx context.Context, orgID, projec
 		warnings := payloadStringSlice(ev.Payload, "warnings")
 		failedCollectors := payloadStringSlice(coverage, "failed_collectors")
 		degraded := level == "degraded" || level == "error" || level == "none" || len(failedCollectors) > 0
-		dedupeKey := "collector-coverage-" + strings.TrimSpace(siteSlug)
 		eventTime := ev.EventTime.UTC()
 		if eventTime.IsZero() {
 			eventTime = time.Now().UTC()
 		}
 		if degraded {
+			dedupeKey := "collector-coverage-" + strings.TrimSpace(siteSlug)
+			var latestForSite *domain.HubFinding
+			for i := range recentCoverage {
+				if !coverageFindingMatchesSite(recentCoverage[i], siteSlug) {
+					continue
+				}
+				if latestForSite == nil || recentCoverage[i].LastEventAt.After(latestForSite.LastEventAt) ||
+					(recentCoverage[i].LastEventAt.Equal(latestForSite.LastEventAt) && recentCoverage[i].CreatedAt.After(latestForSite.CreatedAt)) {
+					latestForSite = &recentCoverage[i]
+				}
+			}
+			if latestForSite != nil {
+				if latestForSite.Status == "resolved" && latestForSite.StatusActor == "hub-liveness" {
+					// Previous incident auto-resolved: start a fresh incident key so repeat degradation opens and notifies.
+					dedupeKey = "collector-coverage-" + strings.TrimSpace(siteSlug) + "-" + eventTime.Format("20060102T150405Z")
+				} else {
+					// Preserve active open finding or manual operator triage on the current incident.
+					dedupeKey = latestForSite.DedupeKey
+				}
+			}
 			toSave = append(toSave, domain.HubFinding{
 				OrganizationID: orgID,
 				ProjectID:      projectID,
@@ -196,14 +318,19 @@ func (h *Hub) EvaluateCollectorCoverageEvents(ctx context.Context, orgID, projec
 					"failed_collectors": failedCollectors,
 				}),
 			})
-		} else if openFinding, ok := openByDedupe[dedupeKey]; ok {
-			if _, err := h.findings.UpdateHubFindingStatus(ctx, openFinding.ID, envID, domain.HubFindingStatusUpdate{
-				Status: "resolved",
-				Reason: "coverage_restored",
-				Note:   fmt.Sprintf("Collector coverage for %s returned to %q.", siteSlug, level),
-				Actor:  "hub-liveness",
-			}); err != nil {
-				return wrapStorageError(err)
+		} else {
+			for _, openFinding := range openCoverage {
+				if !coverageFindingMatchesSite(openFinding, siteSlug) {
+					continue
+				}
+				if _, err := h.findings.UpdateHubFindingStatus(ctx, openFinding.ID, envID, domain.HubFindingStatusUpdate{
+					Status: "resolved",
+					Reason: "coverage_restored",
+					Note:   fmt.Sprintf("Collector coverage for %s returned to %q.", siteSlug, level),
+					Actor:  "hub-liveness",
+				}); err != nil {
+					return wrapStorageError(err)
+				}
 			}
 		}
 	}

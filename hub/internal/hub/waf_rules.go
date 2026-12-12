@@ -76,7 +76,8 @@ func (h *Hub) GetGateIPPolicyFeed(ctx context.Context, orgSlug string, now time.
 
 // EvaluateWAFCorrelationEvents correlates AegrailGate waf.* events with file
 // modification events in the same scope, escalating to a critical
-// waf-bypass-to-file-change finding when a file change follows recent WAF hits.
+// waf-bypass-to-file-change finding when a file change follows recent WAF hits,
+// regardless of which batch arrives first.
 func (h *Hub) EvaluateWAFCorrelationEvents(
 	ctx context.Context,
 	orgID, projectID, envID, appID domain.ID,
@@ -86,92 +87,190 @@ func (h *Hub) EvaluateWAFCorrelationEvents(
 	if h == nil || h.findings == nil || len(events) == 0 {
 		return nil
 	}
-	var fileChanges []domain.IngestEvent
-	var batchWAF []domain.IngestEvent
-	for _, ev := range events {
-		switch strings.TrimSpace(ev.EventType) {
-		case "file.created", "file.modified":
-			if isCodeLikeFileTarget(ev.Target) {
-				fileChanges = append(fileChanges, ev)
-			}
-		case "waf.detected", "waf.blocked", "waf.lockout":
-			batchWAF = append(batchWAF, ev)
-		}
+	type fileObs struct {
+		id     domain.ID
+		time   time.Time
+		target string
 	}
-	if len(fileChanges) == 0 {
-		return nil
-	}
-
-	earliest := fileChanges[0].EventTime.UTC()
-	for _, fc := range fileChanges[1:] {
-		if fc.EventTime.UTC().Before(earliest) {
-			earliest = fc.EventTime.UTC()
-		}
-	}
-	if earliest.IsZero() {
-		earliest = time.Now().UTC()
-	}
-
-	// Collect recent WAF events either from the same batch or the timeline store.
 	type wafObs struct {
+		id     domain.ID
 		time   time.Time
 		typ    string
 		ip     string
 		route  string
 		ruleID int
 	}
-	var recentWAF []wafObs
-	for _, w := range batchWAF {
-		rid, _ := payloadIntAny(w.Payload, "rule_id")
-		recentWAF = append(recentWAF, wafObs{
-			time:   w.EventTime.UTC(),
-			typ:    w.EventType,
-			ip:     payloadStringAny(w.Payload, "ip", ""),
-			route:  payloadStringAny(w.Payload, "route", w.Target),
-			ruleID: rid,
-		})
+
+	var (
+		fileChanges []fileObs
+		wafEvents   []wafObs
+		seenFileID  = map[domain.ID]struct{}{}
+		seenWAFID   = map[domain.ID]struct{}{}
+	)
+	now := time.Now().UTC()
+	normalizeTime := func(t time.Time) time.Time {
+		if t.IsZero() {
+			return now
+		}
+		return t.UTC()
 	}
-	if len(recentWAF) == 0 && h.ingest != nil {
-		timelineWAF, err := h.listTimelineEventsByTypes(ctx, ListTimelineEventsInput{
+
+	for _, ev := range events {
+		switch strings.TrimSpace(ev.EventType) {
+		case "file.created", "file.modified":
+			if isCodeLikeFileTarget(ev.Target) {
+				if ev.ID != "" {
+					seenFileID[ev.ID] = struct{}{}
+				}
+				fileChanges = append(fileChanges, fileObs{
+					id:     ev.ID,
+					time:   normalizeTime(ev.EventTime),
+					target: ev.Target,
+				})
+			}
+		case "waf.detected", "waf.blocked", "waf.lockout":
+			rid, _ := payloadIntAny(ev.Payload, "rule_id")
+			if ev.ID != "" {
+				seenWAFID[ev.ID] = struct{}{}
+			}
+			wafEvents = append(wafEvents, wafObs{
+				id:     ev.ID,
+				time:   normalizeTime(ev.EventTime),
+				typ:    ev.EventType,
+				ip:     payloadStringAny(ev.Payload, "ip", ""),
+				route:  payloadStringAny(ev.Payload, "route", ev.Target),
+				ruleID: rid,
+			})
+		}
+	}
+	if len(fileChanges) == 0 && len(wafEvents) == 0 {
+		return nil
+	}
+
+	const wafClockSkew = 30 * time.Second
+	const lookupLimit = 500
+
+	// When file changes arrive, also load stored WAF events in the bounded window.
+	if len(fileChanges) > 0 && h.ingest != nil {
+		earliest, latest := fileChanges[0].time, fileChanges[0].time
+		for _, fc := range fileChanges[1:] {
+			if fc.time.Before(earliest) {
+				earliest = fc.time
+			}
+			if fc.time.After(latest) {
+				latest = fc.time
+			}
+		}
+		timelineWAF, err := h.listTimelineEventsByTypesInWindow(ctx, ListTimelineEventsInput{
 			OrganizationSlug: orgSlug,
 			ProjectSlug:      projectSlug,
 			EnvironmentSlug:  envSlug,
 			AppSlug:          appSlug,
 			Since:            earliest.Add(-wafBypassWindow),
-		}, []string{"waf.detected", "waf.blocked", "waf.lockout"}, 100)
-		if err == nil {
-			for _, w := range timelineWAF {
-				rid, _ := payloadIntAny(w.Payload, "rule_id")
-				recentWAF = append(recentWAF, wafObs{
-					time:   w.EventTime.UTC(),
-					typ:    w.EventType,
-					ip:     payloadStringAny(w.Payload, "ip", ""),
-					route:  payloadStringAny(w.Payload, "route", w.Target),
-					ruleID: rid,
-				})
+		}, latest.Add(wafClockSkew), []string{"waf.detected", "waf.blocked", "waf.lockout"}, lookupLimit)
+		if err != nil {
+			return fmt.Errorf("load recent waf events for correlation: %w", err)
+		}
+		for _, w := range timelineWAF {
+			switch strings.TrimSpace(w.EventType) {
+			case "waf.detected", "waf.blocked", "waf.lockout":
+			default:
+				continue
 			}
+			if w.ID != "" {
+				if _, dup := seenWAFID[w.ID]; dup {
+					continue
+				}
+				seenWAFID[w.ID] = struct{}{}
+			}
+			rid, _ := payloadIntAny(w.Payload, "rule_id")
+			wafEvents = append(wafEvents, wafObs{
+				id:     w.ID,
+				time:   normalizeTime(w.EventTime),
+				typ:    w.EventType,
+				ip:     payloadStringAny(w.Payload, "ip", ""),
+				route:  payloadStringAny(w.Payload, "route", w.Target),
+				ruleID: rid,
+			})
 		}
 	}
-	if len(recentWAF) == 0 {
+
+	// When WAF events arrive (possibly after file changes were already stored),
+	// load stored code-file changes in the forward correlation window.
+	if len(wafEvents) > 0 && h.ingest != nil {
+		earliest, latest := wafEvents[0].time, wafEvents[0].time
+		for _, w := range wafEvents[1:] {
+			if w.time.Before(earliest) {
+				earliest = w.time
+			}
+			if w.time.After(latest) {
+				latest = w.time
+			}
+		}
+		timelineFiles, err := h.listTimelineEventsByTypesInWindow(ctx, ListTimelineEventsInput{
+			OrganizationSlug: orgSlug,
+			ProjectSlug:      projectSlug,
+			EnvironmentSlug:  envSlug,
+			AppSlug:          appSlug,
+			Since:            earliest.Add(-wafClockSkew),
+		}, latest.Add(wafBypassWindow), []string{"file.created", "file.modified"}, lookupLimit)
+		if err != nil {
+			return fmt.Errorf("load recent file events for waf correlation: %w", err)
+		}
+		for _, fc := range timelineFiles {
+			switch strings.TrimSpace(fc.EventType) {
+			case "file.created", "file.modified":
+			default:
+				continue
+			}
+			if !isCodeLikeFileTarget(fc.Target) {
+				continue
+			}
+			if fc.ID != "" {
+				if _, dup := seenFileID[fc.ID]; dup {
+					continue
+				}
+				seenFileID[fc.ID] = struct{}{}
+			}
+			fileChanges = append(fileChanges, fileObs{
+				id:     fc.ID,
+				time:   normalizeTime(fc.EventTime),
+				target: fc.Target,
+			})
+		}
+	}
+
+	if len(fileChanges) == 0 || len(wafEvents) == 0 {
 		return nil
 	}
 
 	var toSave []domain.HubFinding
+	seenDedupe := map[string]struct{}{}
 	for _, fc := range fileChanges {
-		ft := fc.EventTime.UTC()
-		if ft.IsZero() {
-			ft = time.Now().UTC()
-		}
 		var matched *wafObs
-		for i := range recentWAF {
-			w := &recentWAF[i]
-			if !w.time.After(ft.Add(30*time.Second)) && ft.Sub(w.time) <= wafBypassWindow {
-				matched = w
-				break
+		for i := range wafEvents {
+			w := &wafEvents[i]
+			if !w.time.After(fc.time.Add(wafClockSkew)) && fc.time.Sub(w.time) <= wafBypassWindow {
+				if matched == nil || w.time.After(matched.time) {
+					matched = w
+				}
 			}
 		}
 		if matched == nil {
 			continue
+		}
+		dedupeKey := "waf-bypass-file-" + strings.TrimSpace(fc.target) + "-" + fc.time.Format("2006010215")
+		if _, dup := seenDedupe[dedupeKey]; dup {
+			continue
+		}
+		seenDedupe[dedupeKey] = struct{}{}
+
+		var eventIDs []domain.ID
+		if matched.id != "" {
+			eventIDs = append(eventIDs, matched.id)
+		}
+		if fc.id != "" {
+			eventIDs = append(eventIDs, fc.id)
 		}
 		toSave = append(toSave, domain.HubFinding{
 			OrganizationID: orgID,
@@ -180,16 +279,17 @@ func (h *Hub) EvaluateWAFCorrelationEvents(
 			AppID:          appID,
 			RuleID:         "waf-bypass-to-file-change",
 			RuleVersion:    ruleVersion("waf-bypass-to-file-change"),
-			DedupeKey:      "waf-bypass-file-" + strings.TrimSpace(fc.Target) + "-" + ft.Format("2006010215"),
+			DedupeKey:      dedupeKey,
 			Severity:       domain.SeverityCritical,
 			Confidence:     domain.ConfidenceHigh,
-			Title:          fmt.Sprintf("File modified shortly after WAF alert: %s", fc.Target),
-			Summary:        fmt.Sprintf("Code file %s changed within %s of AegrailGate %s (rule %d, IP %s).", fc.Target, ft.Sub(matched.time).Round(time.Second), matched.typ, matched.ruleID, matched.ip),
+			Title:          fmt.Sprintf("File modified shortly after WAF alert: %s", fc.target),
+			Summary:        fmt.Sprintf("Code file %s changed within %s of AegrailGate %s (rule %d, IP %s).", fc.target, fc.time.Sub(matched.time).Round(time.Second), matched.typ, matched.ruleID, matched.ip),
 			Description:    "A watched application file was created or modified immediately after an inbound WAF alert. Investigate for a WAF bypass, webshell drop, or unauthorized upload.",
+			EventIDs:       eventIDs,
 			FirstEventAt:   matched.time,
-			LastEventAt:    ft,
+			LastEventAt:    fc.time,
 			Metadata: ruleMetadata("waf-bypass-to-file-change", map[string]any{
-				"file_path":      fc.Target,
+				"file_path":      fc.target,
 				"waf_event_type": matched.typ,
 				"waf_rule_id":    matched.ruleID,
 				"waf_ip":         matched.ip,

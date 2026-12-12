@@ -157,6 +157,9 @@ func (h *Hub) IngestEvents(ctx context.Context, input IngestEventsInput) (Ingest
 			if h.backgroundError != nil {
 				h.backgroundError(err)
 			}
+			if h.jobs != nil {
+				h.enqueueAutoCorrelation(ctx, scope.Organization.Slug, scope.Project.Slug, scope.Environment.Slug, scope.App.Slug, savedEvents)
+			}
 		}
 		h.publishStreamEvent(StreamEvent{
 			Type:        "ingest.accepted",
