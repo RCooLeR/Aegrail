@@ -8,10 +8,10 @@ import (
 )
 
 // AgentKeyRotationRepository optionally supports explicit, operator-initiated
-// zero-downtime Agent key rotation without enforcing automatic key expiration.
+// Agent key rotation with a bounded cutover window.
 type AgentKeyRotationRepository interface {
 	RotateAgentPublicKey(ctx context.Context, agentRowID domain.ID, newPublicKey string, newFingerprint string, rotatedAt time.Time) (domain.Agent, error)
-	ClearPreviousAgentPublicKey(ctx context.Context, agentID string) error
+	ClearPreviousAgentPublicKey(ctx context.Context, agentID, currentPublicKey string) error
 }
 
 type InventoryRepository interface {

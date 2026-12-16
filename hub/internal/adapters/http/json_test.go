@@ -182,3 +182,14 @@ func TestIngestEventsRequestRejectsUnsupportedAgentQueueSchema(t *testing.T) {
 		t.Fatal("toInput accepted an unsupported Agent queue schema")
 	}
 }
+
+func TestBoundIngestEventArrayWhileDecoding(t *testing.T) {
+	for _, n := range []int{250, 1000, 1001} {
+		body := `{"events":[` + strings.Repeat(`{"type":"log.line"},`, n-1) + `{"type":"log.line"}]}`
+		var request ingestEventsRequest
+		err := json.Unmarshal([]byte(body), &request, json.RejectUnknownMembers(true))
+		if (err != nil) != (n > 1000) || len(request.Events) > 1000 {
+			t.Errorf("count %d: %v", n, err)
+		}
+	}
+}

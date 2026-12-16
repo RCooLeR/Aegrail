@@ -198,6 +198,15 @@ func TestEvaluateCollectorCoverageEventsRaisesAndAutoResolves(t *testing.T) {
 			"coverage": map[string]any{"level": "full"},
 		},
 	}}
+	for _, other := range []domain.ID{"app-2", ""} {
+		if err := h.EvaluateCollectorCoverageEvents(ctx, "org-1", "proj-1", "env-1", other, healthy); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := findings.ListHubFindings(ctx, "env-1", "", 10)
+		if got[0].Status != "open" {
+			t.Error("different app resolved coverage")
+		}
+	}
 	if err := h.EvaluateCollectorCoverageEvents(ctx, "org-1", "proj-1", "env-1", "app-1", healthy); err != nil {
 		t.Fatalf("healthy: %v", err)
 	}
@@ -228,5 +237,39 @@ func TestEvaluateCollectorCoverageEventsRaisesAndAutoResolves(t *testing.T) {
 	}
 	if openCount != 1 {
 		t.Fatalf("expected 1 open finding after second coverage degradation, got %d (%+v)", openCount, list)
+	}
+}
+
+func TestTokenTenantHierarchyAtIssueAndUse(t *testing.T) {
+	for _, tc := range []struct {
+		scope, org, project, app string
+		valid                    bool
+	}{
+		{APITokenScopeReportsRead, "", "shop", "", false},
+		{APITokenScopeReportsRead, "acme", "", "web", false},
+		{APITokenScopeReportsRead, "acme", "shop", "web", true},
+		{APITokenScopeGateFeed, "", "shop", "", false},
+		{APITokenScopeGateFeed, "acme", "shop", "web", false},
+		{APITokenScopeGateFeed, "acme", "", "", true},
+	} {
+		repo := &memoryAPITokenRepository{}
+		h := New(Dependencies{APITokens: repo})
+		input := CreateAPITokenInput{Name: "test", Scopes: []string{tc.scope}, OrganizationSlug: tc.org, ProjectSlug: tc.project, AppSlug: tc.app}
+		_, err := h.CreateAPIToken(t.Context(), input)
+		if (err == nil) != tc.valid {
+			t.Errorf("issue %v: %v", tc, err)
+		}
+		// Include pre-existing tokens created before hierarchy validation.
+		input.OrganizationSlug, input.ProjectSlug, input.AppSlug = "acme", "", ""
+		created, err := h.CreateAPIToken(t.Context(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := &repo.tokens[len(repo.tokens)-1]
+		token.OrganizationSlug, token.ProjectSlug, token.AppSlug = tc.org, tc.project, tc.app
+		_, ok, err := h.AuthenticateAPIToken(t.Context(), created.Plaintext, tc.scope, "acme", "shop", "web", time.Now())
+		if err != nil || ok != tc.valid {
+			t.Errorf("use %v: %v, %v", tc, ok, err)
+		}
 	}
 }

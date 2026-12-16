@@ -2,10 +2,13 @@ package collector
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -239,5 +242,28 @@ func TestBuildRenderedScriptObservationsMergesDOMAndNetworkScripts(t *testing.T)
 	}
 	if observations[2].SourceType != "network" || observations[2].Domain != "cdn.example.test" || observations[2].Initiator != "script" {
 		t.Fatalf("network-only script = %#v", observations[2])
+	}
+}
+
+func TestRenderedCrawlDeniesLocalDestination(t *testing.T) {
+	if renderedChromeExecPath() == "" {
+		t.Skip("set AEGRAIL_BROWSER_CHROME_PATH for Chromium integration")
+	}
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("<title>Local fixture</title>"))
+	}))
+	defer server.Close()
+	u, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := crawlRenderedPage(t.Context(), u, BrowserCrawlInput{Timeout: 10 * time.Second, NetworkIdle: time.Millisecond, Settle: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 0 || page.Title == "Local fixture" {
+		t.Errorf("local destination reached %d times", hits.Load())
 	}
 }

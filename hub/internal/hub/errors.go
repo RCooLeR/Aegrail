@@ -8,6 +8,7 @@ import (
 
 var ErrHubNotFound = ports.ErrHubNotFound
 
+var ErrHubOwnerRequired = ports.ErrHubOwnerRequired
 var ErrHubLastOwner = ports.ErrHubLastOwner
 
 var ErrHubUserExists = ports.ErrHubUserExists

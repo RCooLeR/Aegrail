@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -47,6 +48,7 @@ type HubOptions struct {
 	WireTimestampSkew   time.Duration
 	DashboardDir        string
 	DashboardCSRFSecret string
+	SetupToken          string
 	PushVAPIDPublicKey  string
 	GateFeedHMACSecret  string
 	TrustedProxyCIDRs   []*net.IPNet
@@ -480,20 +482,45 @@ type ruleDefinitionResponse struct {
 }
 
 type ingestEventsRequest struct {
-	Schema       string               `json:"schema"`
-	QueuedAt     time.Time            `json:"queued_at"`
-	Organization string               `json:"org"`
-	Project      string               `json:"project"`
-	Environment  string               `json:"environment"`
-	App          string               `json:"app"`
-	Service      string               `json:"service"`
-	Host         string               `json:"host"`
-	AgentID      string               `json:"agent_id"`
-	BatchID      string               `json:"batch_id"`
-	Source       string               `json:"source"`
-	Region       string               `json:"region"`
-	Labels       map[string]string    `json:"labels"`
-	Events       []ingestEventRequest `json:"events"`
+	Schema       string            `json:"schema"`
+	QueuedAt     time.Time         `json:"queued_at"`
+	Organization string            `json:"org"`
+	Project      string            `json:"project"`
+	Environment  string            `json:"environment"`
+	App          string            `json:"app"`
+	Service      string            `json:"service"`
+	Host         string            `json:"host"`
+	AgentID      string            `json:"agent_id"`
+	BatchID      string            `json:"batch_id"`
+	Source       string            `json:"source"`
+	Region       string            `json:"region"`
+	Labels       map[string]string `json:"labels"`
+	Events       ingestEventList   `json:"events"`
+}
+
+type ingestEventList []ingestEventRequest
+
+// Bound the slice during decoding, before allocating one struct per event.
+func (events *ingestEventList) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() != '[' {
+		return errors.New("events must be an array")
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return err
+	}
+	*events = nil
+	for dec.PeekKind() != ']' {
+		if len(*events) >= hubapp.MaxIngestEvents {
+			return errors.New("too many events")
+		}
+		var event ingestEventRequest
+		if err := json.UnmarshalDecode(dec, &event, json.RejectUnknownMembers(true)); err != nil {
+			return err
+		}
+		*events = append(*events, event)
+	}
+	_, err := dec.ReadToken()
+	return err
 }
 
 type ingestEventRequest struct {
@@ -1693,6 +1720,7 @@ func savePushSubscriptionHandler(hub *hubapp.Hub) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, hubapp.ErrHubAuthRequired.Error())
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 		var request pushSubscriptionRequest
 		if err := decodeJSONBody(w, r, &request); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -1726,6 +1754,7 @@ func deletePushSubscriptionHandler(hub *hubapp.Hub) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, hubapp.ErrHubAuthRequired.Error())
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 		var request pushSubscriptionRequest
 		if err := decodeJSONBody(w, r, &request); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -1767,6 +1796,11 @@ func listHubUsersHandler(hub *hubapp.Hub) http.HandlerFunc {
 	}
 }
 
+func canManageOwners(r *http.Request) bool {
+	actor, ok := currentHubUser(r)
+	return ok && actor.AccessLevel == "owner"
+}
+
 func createHubUserHandler(hub *hubapp.Hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if hub == nil {
@@ -1779,6 +1813,7 @@ func createHubUserHandler(hub *hubapp.Hub) http.HandlerFunc {
 			return
 		}
 		user, err := hub.CreateHubUser(r.Context(), hubapp.CreateHubUserInput{
+			CanManageOwners:   canManageOwners(r),
 			Email:             request.Email,
 			DisplayName:       request.DisplayName,
 			AccessLevel:       request.AccessLevel,
@@ -1808,6 +1843,7 @@ func updateHubUserHandler(hub *hubapp.Hub) http.HandlerFunc {
 			return
 		}
 		user, err := hub.UpdateHubUser(r.Context(), hubapp.UpdateHubUserInput{
+			CanManageOwners:   canManageOwners(r),
 			UserID:            chi.URLParam(r, "id"),
 			DisplayName:       request.DisplayName,
 			AccessLevel:       request.AccessLevel,
@@ -1839,7 +1875,7 @@ func deleteHubUserHandler(hub *hubapp.Hub) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "users cannot delete their own account")
 			return
 		}
-		if err := hub.DeleteHubUser(r.Context(), hubapp.DeleteHubUserInput{UserID: userID}); err != nil {
+		if err := hub.DeleteHubUser(r.Context(), hubapp.DeleteHubUserInput{UserID: userID, CanManageOwners: canManageOwners(r)}); err != nil {
 			writeHubError(w, err)
 			return
 		}
@@ -3058,7 +3094,7 @@ func decodeIngestBody(r *http.Request, body []byte, hub *hubapp.Hub, options Hub
 	}
 	plaintext, err := wire.Decrypt(envelope, agent.NodePublicKey, options.WirePrivateKey, now, skew)
 	usedPreviousKey := false
-	if err != nil && strings.TrimSpace(agent.PreviousNodePublicKey) != "" {
+	if err != nil && hubapp.PreviousAgentKeyActive(agent, now) {
 		if prevPlaintext, prevErr := wire.Decrypt(envelope, agent.PreviousNodePublicKey, options.WirePrivateKey, now, skew); prevErr == nil {
 			plaintext = prevPlaintext
 			err = nil
@@ -3072,7 +3108,9 @@ func decodeIngestBody(r *http.Request, body []byte, hub *hubapp.Hub, options Hub
 		return nil, "", errors.New("replayed wire envelope nonce rejected")
 	}
 	if !usedPreviousKey && strings.TrimSpace(agent.PreviousNodePublicKey) != "" {
-		_ = hub.ClearPreviousAgentPublicKey(r.Context(), agent.AgentID)
+		if err := hub.ClearPreviousAgentPublicKey(r.Context(), agent.AgentID, agent.NodePublicKey); err != nil {
+			return nil, "", fmt.Errorf("%w: retire previous agent key: %w", hubapp.ErrHubUnavailable, err)
+		}
 	}
 	return plaintext, wireEnvelopeSignature(envelope), nil
 }
@@ -3324,6 +3362,9 @@ func hubErrorStatus(err error) int {
 	}
 	if errors.Is(err, hubapp.ErrHubNotFound) {
 		return http.StatusNotFound
+	}
+	if errors.Is(err, hubapp.ErrHubOwnerRequired) {
+		return http.StatusForbidden
 	}
 	if errors.Is(err, hubapp.ErrHubLastOwner) {
 		return http.StatusConflict

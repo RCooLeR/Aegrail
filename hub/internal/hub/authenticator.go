@@ -159,7 +159,7 @@ func (h *Hub) DisableAuthenticator(ctx context.Context, user domain.HubUser, inp
 	if !ok {
 		return ErrHubInvalidCode
 	}
-	if err := h.users.DisableHubUserTOTP(ctx, user.ID); err != nil {
+	if err := h.users.DisableHubUserTOTP(ctx, user.ID, true); err != nil {
 		return err
 	}
 	return h.recordHubAuthEvent(ctx, user.ID, user.Email, "totp_disabled", input.AuthRequest)
@@ -167,7 +167,7 @@ func (h *Hub) DisableAuthenticator(ctx context.Context, user domain.HubUser, inp
 
 // ResetHubUserAuthenticator turns an account's authenticator off and signs it out everywhere, for a
 // lost phone: an administrator's action or the server command.
-func (h *Hub) ResetHubUserAuthenticator(ctx context.Context, userID domain.ID, request AuthRequest) (domain.HubUser, error) {
+func (h *Hub) ResetHubUserAuthenticator(ctx context.Context, userID domain.ID, request AuthRequest, canManageOwners bool) (domain.HubUser, error) {
 	if h.users == nil {
 		return domain.HubUser{}, errors.New("hub user repository is not configured")
 	}
@@ -178,7 +178,10 @@ func (h *Hub) ResetHubUserAuthenticator(ctx context.Context, userID domain.ID, r
 	if !ok {
 		return domain.HubUser{}, ErrHubNotFound
 	}
-	if err := h.users.DisableHubUserTOTP(ctx, user.ID); err != nil {
+	if user.AccessLevel == "owner" && !canManageOwners {
+		return domain.HubUser{}, ErrHubOwnerRequired
+	}
+	if err := h.users.DisableHubUserTOTP(ctx, user.ID, canManageOwners); err != nil {
 		return domain.HubUser{}, err
 	}
 	if err := h.users.DeleteHubUserSessions(ctx, user.ID); err != nil {
@@ -207,7 +210,7 @@ func (h *Hub) ResetHubUserAuthenticatorByEmail(ctx context.Context, email string
 	if !ok {
 		return domain.HubUser{}, ErrHubNotFound
 	}
-	return h.ResetHubUserAuthenticator(ctx, user.ID, AuthRequest{UserAgent: "hub users reset-authenticator"})
+	return h.ResetHubUserAuthenticator(ctx, user.ID, AuthRequest{UserAgent: "hub users reset-authenticator"}, true)
 }
 
 // acceptHubTOTPCode accepts a current code of the account's active seed, once: a step is accepted

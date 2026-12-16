@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/rcooler/aegrail/hub/internal/domain"
 	"github.com/rcooler/aegrail/hub/internal/ports"
+	"github.com/rcooler/aegrail/hub/internal/redaction"
 )
 
 type IngestEventsInput struct {
@@ -56,6 +58,13 @@ type autoBrowserDriftRunState struct {
 }
 
 const (
+	// MaxIngestEvents is enforced both by the streaming decoder and on direct calls.
+	MaxIngestEvents       = 1000
+	maxExpandedLabelBytes = 4 << 20
+	maxIngestLabels       = 128
+	maxIngestRegionBytes  = 256
+	maxEventClockSkew     = 5 * time.Minute
+
 	autoCorrelationLookback      = 30 * time.Minute
 	autoCorrelationWindow        = 30 * time.Minute
 	autoCorrelationLimit         = 5000
@@ -74,8 +83,8 @@ func (h *Hub) IngestEvents(ctx context.Context, input IngestEventsInput) (Ingest
 	if externalID == "" {
 		return IngestEventsResult{}, errors.New("external batch id is required")
 	}
-	if len(input.Events) == 0 {
-		return IngestEventsResult{}, errors.New("at least one event is required")
+	if err := validateIngestSize(input); err != nil {
+		return IngestEventsResult{}, err
 	}
 
 	scope, err := h.resolveIngestScope(ctx, input)
@@ -174,6 +183,33 @@ func (h *Hub) IngestEvents(ctx context.Context, input IngestEventsInput) (Ingest
 		Events: savedEvents,
 		Reused: !created,
 	}, nil
+}
+
+// Shared labels are copied, hashed and persisted for every event. Count their
+// JSON size before merging, including overhead for many short keys.
+func validateIngestSize(input IngestEventsInput) error {
+	if len(input.Events) == 0 {
+		return errors.New("at least one event is required")
+	}
+	if len(input.Events) > MaxIngestEvents {
+		return fmt.Errorf("batch exceeds %d events", MaxIngestEvents)
+	}
+	if len(input.Labels) > maxIngestLabels || len(input.Region) > maxIngestRegionBytes {
+		return errors.New("batch labels or region exceed ingest limits")
+	}
+	labels, err := json.Marshal(input.Labels)
+	if err != nil {
+		return err
+	}
+	if len(labels) > maxExpandedLabelBytes/len(input.Events) {
+		return errors.New("expanded batch labels exceed ingest limit")
+	}
+	for _, event := range input.Events {
+		if len(event.Labels) > maxIngestLabels || len(event.Region) > maxIngestRegionBytes {
+			return errors.New("event labels or region exceed ingest limits")
+		}
+	}
+	return nil
 }
 
 func (h *Hub) resolveIngestScope(ctx context.Context, input IngestEventsInput) (ports.InventoryIngestScopePath, error) {
@@ -694,6 +730,8 @@ func (h *Hub) buildIngestEvent(input IngestEventInput, batchLabels map[string]st
 	eventTime := input.EventTime
 	if eventTime.IsZero() {
 		eventTime = receivedAt
+	} else if eventTime.After(receivedAt.Add(maxEventClockSkew)) {
+		return domain.IngestEvent{}, errors.New("event time is more than five minutes ahead of the Hub")
 	}
 	labels := cloneStringMap(batchLabels)
 	for key, value := range input.Labels {
@@ -705,6 +743,18 @@ func (h *Hub) buildIngestEvent(input IngestEventInput, batchLabels map[string]st
 	payload := input.Payload
 	if payload == nil {
 		payload = map[string]any{}
+	}
+	// Older Agents can send the raw request more than once. Redact before
+	// hashing, projecting traffic or making the event available to rules.
+	if strings.HasPrefix(eventType, "log.") || eventType == "traffic.request" {
+		payload = maps.Clone(payload)
+		input.Message = redaction.RedactResetPaths(input.Message)
+		input.Target = redaction.RedactResetPaths(input.Target)
+		for key, value := range payload {
+			if text, ok := value.(string); ok {
+				payload[key] = redaction.RedactResetPaths(text)
+			}
+		}
 	}
 	region := strings.TrimSpace(input.Region)
 	return domain.IngestEvent{

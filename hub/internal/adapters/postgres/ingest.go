@@ -480,7 +480,9 @@ func (r *IngestRepository) ListCorrelationTimelineEvents(ctx context.Context, en
 	if since.IsZero() {
 		since = time.Unix(0, 0).UTC()
 	}
+	// Apply the same skew limit to legacy rows before ordering and LIMIT.
 	const correlationPredicate = `
+		AND e.event_time <= e.received_at + interval '5 minutes'
 		AND (
 			e.event_type LIKE 'db.%'
 			OR e.event_type IN ('file.created', 'file.modified', 'file.deleted', 'log.php_error')

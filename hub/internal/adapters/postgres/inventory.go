@@ -478,13 +478,13 @@ func (r *InventoryRepository) RotateAgentPublicKey(ctx context.Context, agentRow
 	return saved, err
 }
 
-func (r *InventoryRepository) ClearPreviousAgentPublicKey(ctx context.Context, agentID string) error {
+func (r *InventoryRepository) ClearPreviousAgentPublicKey(ctx context.Context, agentID, currentPublicKey string) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE agents
 		SET previous_node_public_key = '',
 		    updated_at = now()
-		WHERE agent_id = $1 AND previous_node_public_key <> ''
-	`, agentID)
+		WHERE agent_id = $1 AND node_public_key=$2 AND previous_node_public_key <> ''
+	`, agentID, currentPublicKey)
 	return err
 }
 

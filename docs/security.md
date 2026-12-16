@@ -12,6 +12,8 @@ Data handling rules:
 - File evidence does not include file contents.
 - Browser/log URLs are redacted for token, session, password, secret, and API-key-like query values before they leave the Agent queue.
 - Browser script attributes such as `src` are redacted before sending. The Hub should receive script domain/path/hash evidence, not private query material.
+- The Agent masks password reset path components in request targets, referrers, log lines and messages. The Hub applies the same filter to incoming logs from older Agents. Existing stored evidence is unchanged.
+- Timeline CSV exports mark formula-like cells as text. Other export formats retain their original values.
 - Free-text log/error evidence is pattern-redacted for credentials, cookies, and authorization-like assignments.
 - Database user/employee evidence may include full normalized emails/logins because the operator needs to know which account changed.
 - Set `AEGRAIL_PII_KEY` on agents that collect database users or employees to add stable one-way HMAC fingerprints for account identifiers.
@@ -20,6 +22,7 @@ Data handling rules:
 - Automatic issue-queue analysis uses the same path. It skips a finding when the Hub already has a model report for the current evidence bundle hash, so repeated scans do not resend unchanged evidence.
 - TOTP enrollment uses a pending flow. The Hub returns a QR/secret once, requires a valid current code, then promotes the encrypted pending secret to the active 2FA secret.
 - Dashboard access requires an authenticated Hub session and active 2FA when the user has `two_factor_required` enabled. Password-only sessions for required-2FA users can only enroll/verify their own TOTP setup.
+- A new Hub requires a separate `AEGRAIL_HUB_SETUP_TOKEN` of at least 32 characters for first owner setup. Only owners can grant ownership or manage owner accounts.
 - Hub refuses to delete, disable, or downgrade the last active owner account. PostgreSQL repeats that guard inside the update/delete transaction so concurrent admin changes cannot leave the Hub without an owner.
 - Hub user creation is insert-only by normalized email. Duplicate emails return `409` and cannot overwrite access level, status, password hash, or 2FA requirement through the create endpoint.
 - TOTP codes are single-use inside the accepted verification window. Login/TOTP endpoints use Redis-backed rate limiting when Redis is configured and a process-local limiter as fallback.
@@ -29,6 +32,8 @@ Data handling rules:
 - Agent batches use `aegrail.agent.wire.v1`: the Agent encrypts the raw ingest JSON with X25519-derived AES-256-GCM using the node secret and Hub public key.
 - Browser crawling identifies itself as `AegrailBot/0.1 (+https://aegrail.local/monitoring; Aegrail bot)` by default. Browser-like fallback User-Agents are used only for compatibility when the named bot is blocked or fails with bot-filter status codes.
 - The Hub stores the node public key, decrypts with `AEGRAIL_HUB_WIRE_PRIVATE_KEY`, and rejects invalid ciphertext or timestamps outside the configured skew window.
+- Each batch may contain up to 1,000 events. Batch and event labels are limited to 128 entries each, shared labels to 4 MiB after repetition, and regions to 256 bytes. Event times more than five minutes ahead of the Hub cause batch rejection. Historical events remain valid.
+- After rotation the previous Agent key works until the first envelope using the new key or one hour after rotation, whichever comes first. Update the Agent within that hour to avoid rejected deliveries.
 - Raw JSON ingest is not accepted. Agent traffic must arrive as an encrypted wire envelope.
 - Wire v1 protects the JSON payload, but transfer confidentiality still matters for HTTP metadata, cookies, and dashboard sessions. Use `https://` or a trusted private tunnel/VPN outside localhost.
 - Hub only trusts `X-Forwarded-Proto` and `X-Forwarded-Host` from loopback or CIDRs explicitly listed in `AEGRAIL_TRUSTED_PROXY_CIDRS`. Public or direct LAN clients cannot make the Hub treat spoofed forwarded headers as transport truth unless the deployment deliberately trusts that source network.

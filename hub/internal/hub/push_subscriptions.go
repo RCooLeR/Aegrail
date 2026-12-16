@@ -29,20 +29,18 @@ func (h *Hub) SaveHubPushSubscription(ctx context.Context, input SaveHubPushSubs
 	if userID == "" {
 		return domain.HubPushSubscription{}, errors.New("user id is required")
 	}
-	endpoint := strings.TrimSpace(input.Endpoint)
-	p256dh := strings.TrimSpace(input.P256DH)
-	auth := strings.TrimSpace(input.Auth)
-	if endpoint == "" || p256dh == "" || auth == "" {
-		return domain.HubPushSubscription{}, errors.New("push endpoint and keys are required")
-	}
-	return h.pushSubscriptions.SaveHubPushSubscription(ctx, domain.HubPushSubscription{
+	subscription := domain.HubPushSubscription{
 		UserID:    userID,
-		Endpoint:  endpoint,
-		P256DH:    p256dh,
-		Auth:      auth,
-		UserAgent: strings.TrimSpace(input.UserAgent),
+		Endpoint:  input.Endpoint,
+		P256DH:    input.P256DH,
+		Auth:      input.Auth,
+		UserAgent: input.UserAgent,
 		Status:    "active",
-	})
+	}
+	if err := subscription.Validate(); err != nil {
+		return domain.HubPushSubscription{}, err
+	}
+	return h.pushSubscriptions.SaveHubPushSubscription(ctx, subscription)
 }
 
 func (h *Hub) DeleteHubPushSubscription(ctx context.Context, input DeleteHubPushSubscriptionInput) (bool, error) {
@@ -51,7 +49,7 @@ func (h *Hub) DeleteHubPushSubscription(ctx context.Context, input DeleteHubPush
 	}
 	userID := domain.ID(strings.TrimSpace(input.UserID))
 	endpoint := strings.TrimSpace(input.Endpoint)
-	if userID == "" || endpoint == "" {
+	if userID == "" || endpoint == "" || len(endpoint) > domain.MaxPushEndpointBytes {
 		return false, errors.New("user id and push endpoint are required")
 	}
 	return h.pushSubscriptions.DeleteHubPushSubscription(ctx, userID, endpoint)

@@ -91,6 +91,15 @@ func TestEvaluateSurfaceAndInventoryEventsOpensAndResolvesFindings(t *testing.T)
 			"days_remaining": 89,
 		},
 	}}
+	if err := h.EvaluateSurfaceAndInventoryEvents(ctx, "org-1", "proj-1", "env-1", "app-2", renewed); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := findings.ListHubFindings(ctx, "env-1", "", 20)
+	for _, f := range other {
+		if f.RuleID == "surface-tls-expiring" && f.Status != "open" {
+			t.Error("different app resolved TLS finding")
+		}
+	}
 	if err := h.EvaluateSurfaceAndInventoryEvents(ctx, "org-1", "proj-1", "env-1", "app-1", renewed); err != nil {
 		t.Fatalf("renewed: %v", err)
 	}

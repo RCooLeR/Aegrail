@@ -22,6 +22,7 @@ import (
 
 const (
 	routerTestPassword = "correct horse battery staple"
+	routerSetupToken   = "synthetic-operator-proof-for-testing"
 	routerTestSecret   = "local-test-secret"
 )
 
@@ -38,6 +39,7 @@ func newSignInRouter(t *testing.T, options HubOptions) (http.Handler, *usertest.
 	t.Helper()
 	users := usertest.New()
 	options.DashboardCSRFSecret = routerTestSecret
+	options.SetupToken = routerSetupToken
 	router := NewHubRouter(
 		domain.AppMeta{Name: "Aegrail", Binary: "aegrail", Version: "test"},
 		hubapp.New(hubapp.Dependencies{Users: users, UserSecretKey: routerTestSecret}),
@@ -135,7 +137,7 @@ func routerTOTP(t *testing.T, secret string, at time.Time) string {
 // setUpOwnerOverHTTP runs the first visit: setup, then the authenticator, then a sign-in with code.
 func setUpOwnerOverHTTP(t *testing.T, client *signInClient, now func() time.Time) string {
 	t.Helper()
-	expect(t, client.do(http.MethodPost, "/api/v1/setup", map[string]string{
+	expect(t, client.do(http.MethodPost, "/api/v1/setup", map[string]string{"setup_token": routerSetupToken,
 		"email": "Owner@Example.test", "display_name": "Owner", "password": routerTestPassword,
 	}), http.StatusCreated, "")
 	setup := client.do(http.MethodPost, "/api/v1/session/authenticator/setup", map[string]any{})
@@ -164,14 +166,14 @@ func TestFirstVisitSetupAuthenticatorAndSignIn(t *testing.T) {
 	router.ServeHTTP(bareResponse, bare)
 	expect(t, bareResponse, http.StatusBadRequest, "bad_request")
 
-	expect(t, client.do(http.MethodPost, "/api/v1/setup", map[string]string{"email": "owner@example.test", "password": "short"}), http.StatusBadRequest, "invalid_input")
-	created := client.do(http.MethodPost, "/api/v1/setup", map[string]string{"email": "Owner@Example.test", "display_name": "Owner", "password": routerTestPassword})
+	expect(t, client.do(http.MethodPost, "/api/v1/setup", map[string]string{"setup_token": routerSetupToken, "email": "owner@example.test", "password": "short"}), http.StatusBadRequest, "invalid_input")
+	created := client.do(http.MethodPost, "/api/v1/setup", map[string]string{"setup_token": routerSetupToken, "email": "Owner@Example.test", "display_name": "Owner", "password": routerTestPassword})
 	expect(t, created, http.StatusCreated, "")
 	if client.cookie == nil || client.csrf == "" || decodeField[bool](created, "dashboard_ready") {
 		t.Fatalf("setup answer = %s; want a session that must turn the authenticator on", created.Body.String())
 	}
 	stranger := &signInClient{t: t, router: router}
-	expect(t, stranger.do(http.MethodPost, "/api/v1/setup", map[string]string{"email": "stranger@example.test", "password": routerTestPassword}), http.StatusConflict, "setup_done")
+	expect(t, stranger.do(http.MethodPost, "/api/v1/setup", map[string]string{"setup_token": routerSetupToken, "email": "stranger@example.test", "password": routerTestPassword}), http.StatusConflict, "setup_done")
 
 	// Not ready: the dashboard API refuses, the sign-in routes answer.
 	blocked := client.do(http.MethodGet, "/api/v1/access/users", nil)
@@ -234,7 +236,7 @@ func TestFirstVisitSetupAuthenticatorAndSignIn(t *testing.T) {
 func TestSignInRoutesRefuseWithoutSession(t *testing.T) {
 	router, _ := newSignInRouter(t, HubOptions{})
 	client := &signInClient{t: t, router: router}
-	expect(t, client.do(http.MethodPost, "/api/v1/setup", map[string]string{"email": "owner@example.test", "password": routerTestPassword}), http.StatusCreated, "")
+	expect(t, client.do(http.MethodPost, "/api/v1/setup", map[string]string{"setup_token": routerSetupToken, "email": "owner@example.test", "password": routerTestPassword}), http.StatusCreated, "")
 	client.cookie, client.csrf = nil, ""
 	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/session/authenticator"},
@@ -251,7 +253,7 @@ func TestSignInRoutesRefuseWithoutSession(t *testing.T) {
 func TestSignOutNeedsTheCSRFToken(t *testing.T) {
 	router, _ := newSignInRouter(t, HubOptions{})
 	client := &signInClient{t: t, router: router}
-	expect(t, client.do(http.MethodPost, "/api/v1/setup", map[string]string{"email": "owner@example.test", "password": routerTestPassword}), http.StatusCreated, "")
+	expect(t, client.do(http.MethodPost, "/api/v1/setup", map[string]string{"setup_token": routerSetupToken, "email": "owner@example.test", "password": routerTestPassword}), http.StatusCreated, "")
 	csrf := client.csrf
 	client.csrf = ""
 	expect(t, client.do(http.MethodDelete, "/api/v1/session", nil), http.StatusForbidden, "csrf_failed")
@@ -262,7 +264,7 @@ func TestSignOutNeedsTheCSRFToken(t *testing.T) {
 func TestSignInLimiterIsScopedPerRouter(t *testing.T) {
 	routerOne, _ := newSignInRouter(t, HubOptions{})
 	one := &signInClient{t: t, router: routerOne}
-	expect(t, one.do(http.MethodPost, "/api/v1/setup", map[string]string{"email": "owner@example.test", "password": routerTestPassword}), http.StatusCreated, "")
+	expect(t, one.do(http.MethodPost, "/api/v1/setup", map[string]string{"setup_token": routerSetupToken, "email": "owner@example.test", "password": routerTestPassword}), http.StatusCreated, "")
 	one.cookie, one.csrf = nil, ""
 	for attempt := range defaultAuthRateLimit {
 		response := one.do(http.MethodPost, "/api/v1/session", map[string]string{"login": "owner@example.test", "password": "wrong password!"})
@@ -375,5 +377,60 @@ func TestHubSessionCookieUsesConfiguredClock(t *testing.T) {
 				t.Fatalf("cookie security = (HttpOnly %t, Secure %t, SameSite %v)", cookie.HttpOnly, cookie.Secure, cookie.SameSite)
 			}
 		})
+	}
+}
+
+func TestSetupRequiresOperatorProof(t *testing.T) {
+	for _, configured := range []string{"", "short"} {
+		h := hubapp.New(hubapp.Dependencies{Users: usertest.New(), UserSecretKey: routerTestSecret})
+		r := NewHubRouter(domain.AppMeta{}, h, HubOptions{DashboardCSRFSecret: routerTestSecret, SetupToken: configured})
+		c := &signInClient{t: t, router: r}
+		expect(t, c.do(http.MethodPost, "/api/v1/setup", map[string]string{"email": "first@example.test", "password": routerTestPassword, "setup_token": configured}), http.StatusForbidden, "setup_disabled")
+	}
+	router, users := newSignInRouter(t, HubOptions{})
+	client := &signInClient{t: t, router: router}
+	for _, token := range []string{"", "wrong"} {
+		body := map[string]string{"email": "first@example.test", "password": routerTestPassword}
+		if token != "" {
+			body["setup_token"] = token
+		}
+		if got := client.do(http.MethodPost, "/api/v1/setup", body); got.Code != http.StatusForbidden || client.cookie != nil {
+			t.Errorf("setup without proof returned %d", got.Code)
+		}
+	}
+	if count, err := users.CountHubUsers(t.Context()); err != nil || count != 0 {
+		t.Fatal("unverified setup created an account")
+	}
+}
+
+func TestAdminCannotManageOwners(t *testing.T) {
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	router, users := newSignInRouter(t, HubOptions{Now: func() time.Time { return now }})
+	owner := &signInClient{t: t, router: router}
+	secret := setUpOwnerOverHTTP(t, owner, func() time.Time { return now })
+	now = now.Add(time.Minute)
+	expect(t, owner.do(http.MethodPost, "/api/v1/session", map[string]string{"login": "owner@example.test", "password": routerTestPassword, "code": routerTOTP(t, secret, now)}), http.StatusOK, "")
+	path := "/api/v1/access/users"
+	first := must(users.ListHubUsers(t.Context()))[0]
+	create := func(client *signInClient, name, role string) *httptest.ResponseRecorder {
+		return client.do(http.MethodPost, path, map[string]any{"email": name + "@example.test", "access_level": role, "password": routerTestPassword})
+	}
+	expect(t, create(owner, "second", "owner"), http.StatusCreated, "")
+	expect(t, create(owner, "admin", "admin"), http.StatusCreated, "")
+	admin := &signInClient{t: t, router: router}
+	expect(t, admin.do(http.MethodPost, "/api/v1/session", map[string]string{"login": "admin@example.test", "password": routerTestPassword}), http.StatusOK, "")
+	viewer := create(admin, "viewer", "viewer")
+	expect(t, viewer, http.StatusCreated, "")
+	target := path + "/" + string(first.ID)
+	for _, resp := range []*httptest.ResponseRecorder{
+		create(admin, "third", " OWNER "),
+		admin.do(http.MethodPatch, path+"/"+string(decodeField[hubUserResponse](viewer, "user").ID), map[string]string{"access_level": "owner"}),
+		admin.do(http.MethodPatch, target, map[string]string{"access_level": "admin", "status": "disabled"}),
+		admin.do(http.MethodDelete, target+"/totp", nil),
+		admin.do(http.MethodDelete, target, nil),
+	} {
+		if resp.Code != http.StatusForbidden {
+			t.Errorf("admin owner operation returned %d", resp.Code)
+		}
 	}
 }

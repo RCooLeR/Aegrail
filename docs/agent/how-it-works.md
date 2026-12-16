@@ -607,6 +607,10 @@ SELECT users/usermeta
 
 ## Browser Collector
 
+Rendered crawling requires publicly routable destinations. Chrome uses a temporary loopback
+proxy that checks each connection, including redirects, frames and subresources. Private
+and link-local destinations are blocked even when a hostname resolves to them.
+
 For each configured URL, the browser collector crawls same-host pages up to `max_pages`, using rendered or non-rendered mode depending on config.
 
 Resource controls:

@@ -137,6 +137,8 @@ export function AuthGate({
 }
 
 const setupProblems: Record<string, string> = {
+  setup_disabled: "Ask the Hub operator to configure AEGRAIL_HUB_SETUP_TOKEN before setup.",
+  invalid_setup_token: "Check the setup token supplied by the Hub operator.",
   setup_done: "The Hub is already set up. Sign in instead.",
   too_many_attempts: "Too many attempts. Try again in a few minutes.",
   bad_request: "The Hub refused the request. Reload the page and try again."
@@ -144,6 +146,7 @@ const setupProblems: Record<string, string> = {
 
 /** The first visit of a Hub without accounts: the first account becomes the owner. */
 function SetupCard({ brand, controls, onDone, scope }: { brand: ReactNode; controls: ReactNode; onDone: () => Promise<void>; scope: ApiScope }) {
+  const [setupToken, setSetupToken] = useState("");
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
@@ -155,7 +158,7 @@ function SetupCard({ brand, controls, onDone, scope }: { brand: ReactNode; contr
     setBusy(true);
     setProblem("");
     try {
-      await setUpHub(scope, { email, display_name: displayName, password });
+      await setUpHub(scope, { setup_token: setupToken.trim(), email, display_name: displayName, password });
       await onDone();
     } catch (caught) {
       const code = signInErrorCode(caught);
@@ -176,9 +179,10 @@ function SetupCard({ brand, controls, onDone, scope }: { brand: ReactNode; contr
       <form className="form si-form" onSubmit={(event) => void submit(event)}>
         <div>
           <h1 className="h1">Set up Aegrail</h1>
-          <p className="mu">No account exists yet. The account you create now becomes the owner; you turn its authenticator app on next.</p>
+          <p className="mu">Enter the setup token from your Hub operator to create the first owner account. You’ll set up an authenticator app next.</p>
         </div>
         {problem && <InlineAlert message={problem} />}
+        <TextInput label="Setup token" type="password" autoComplete="off" required value={setupToken} onChange={setSetupToken} />
         <TextInput label="Email" type="email" autoComplete="username" required value={email} onChange={setEmail} />
         <TextInput label="Name" autoComplete="name" value={displayName} onChange={setDisplayName} />
         <Field label="Password" hint="At least 12 characters.">

@@ -39,7 +39,9 @@ Set `AEGRAIL_HUB_PUBLIC_URL` to the URL operators will use in a browser; email
 and push notifications use it for issue links, and Sign in with Google builds its
 callback from it.
 
-The first visit to the dashboard creates the owner account while none exists.
+For a new Hub, set `AEGRAIL_HUB_SETUP_TOKEN` in `.env.hub` to a separate random
+value of at least 32 characters. Enter it on the dashboard to create the first
+owner, then remove it from the environment. Existing accounts do not need it.
 For Sign in with Google, create a Google OAuth client (Web application, redirect
 URI `<AEGRAIL_HUB_PUBLIC_URL>/auth/oauth/google/callback`, scope `openid`), put
 the client secret and the client file in a directory next to the compose file

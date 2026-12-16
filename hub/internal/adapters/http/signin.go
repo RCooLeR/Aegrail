@@ -2,6 +2,7 @@ package httpadapter
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -335,6 +336,7 @@ func setupHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
 			return
 		}
 		var request struct {
+			SetupToken  string `json:"setup_token"`
 			Email       string `json:"email"`
 			DisplayName string `json:"display_name"`
 			Password    string `json:"password"`
@@ -344,6 +346,22 @@ func setupHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
 			return
 		}
 		if !limitSignIn(w, r, hub, options, options.authLimiter, defaultAuthRateLimit, "setup") {
+			return
+		}
+		if exists, err := hub.HubUsersExist(r.Context()); err != nil {
+			writeSignInFailure(w, options, err)
+			return
+		} else if exists {
+			writeSignInFailure(w, options, hubapp.ErrHubSetupDone)
+			return
+		}
+		expected := strings.TrimSpace(options.SetupToken)
+		if len(expected) < 32 {
+			writeSignInError(w, http.StatusForbidden, "setup_disabled", "the operator must configure a setup token")
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(expected), []byte(request.SetupToken)) != 1 {
+			writeSignInError(w, http.StatusForbidden, "invalid_setup_token", "a valid setup token is required")
 			return
 		}
 		result, err := hub.SetUpFirstOwner(r.Context(), hubapp.SetUpFirstOwnerInput{
@@ -688,7 +706,7 @@ func unlinkHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
 // a lost authenticator off. The account is signed out everywhere.
 func resetHubUserAuthenticatorHandler(hub *hubapp.Hub, options HubOptions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, err := hub.ResetHubUserAuthenticator(r.Context(), domain.ID(chi.URLParam(r, "id")), authRequest(r, options))
+		user, err := hub.ResetHubUserAuthenticator(r.Context(), domain.ID(chi.URLParam(r, "id")), authRequest(r, options), canManageOwners(r))
 		if err != nil {
 			writeHubError(w, err)
 			return

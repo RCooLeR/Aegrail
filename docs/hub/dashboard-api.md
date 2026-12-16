@@ -12,8 +12,9 @@ only as SHA-256 digests, and authenticator codes are standard TOTP (all from kit
 
 Session flow:
 
-1. While no account exists, `GET /api/v1/session` answers `setup_required: true` and the first
-   visit posts `POST /api/v1/setup`; that first account becomes the owner and is signed in.
+1. While no account exists, `GET /api/v1/session` answers `setup_required: true`.
+   `POST /api/v1/setup` requires the operator's `AEGRAIL_HUB_SETUP_TOKEN`. Missing or short
+   configuration returns `403 setup_disabled`. Incorrect proof returns `403 invalid_setup_token`.
 2. `POST /api/v1/session` with `{login, password}` (login is the email). When the account has an
    authenticator, Hub answers `401 authenticator_required` until the request also carries `code`.
 3. Hub sets the HttpOnly, SameSite=Strict `aegrail_session` cookie; `GET /api/v1/session` returns
@@ -68,7 +69,7 @@ Access levels used by the router:
 | `GET` | `/api/v1/session` | public | `{authenticated, login_configured, sso, setup_required, dashboard_ready, csrf_token?, user?}`. |
 | `POST` | `/api/v1/session` | public | Sign in with `{login, password, code?}`. |
 | `DELETE` | `/api/v1/session` | session | Sign out. |
-| `POST` | `/api/v1/setup` | public while no user exists | First visit: `{email, display_name, password}` creates the owner and signs it in; afterwards `409 setup_done`. |
+| `POST` | `/api/v1/setup` | setup token | `{setup_token, email, display_name, password}` creates the first owner and signs it in. Later attempts return `409 setup_done`. |
 | `GET` | `/api/v1/federation` | public | `{enabled, passive, social_providers}`; `404 federation_disabled` without Google sign-in. |
 | `POST` | `/api/v1/federation/start` | public; `{link: true}` needs a session | `{authorization_url}` to send the browser to. |
 | `GET` | `/auth/oauth/google/callback` | Google's registered redirect | `303` to the same-origin `/api/v1/federation/callback` with the unchanged query, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. |
@@ -91,7 +92,19 @@ Access levels used by the router:
 
 Push subscription requests send the browser `endpoint` and `keys.p256dh` /
 `keys.auth` values returned by `PushSubscription.toJSON()`. The private VAPID
-key never leaves the Hub environment.
+key never leaves the Hub environment. Each user may have ten devices. Refreshing an endpoint
+or replacing a disabled device works at the limit. The Hub accepts HTTPS endpoints from
+Google FCM, Mozilla, Apple and Windows Push Notification Services, a P-256 public key and
+a 16-byte authentication secret. It rejects redirects and subscription bodies over 8 KiB.
+
+## Access limits
+
+Only owners can grant ownership, edit or delete an owner account, or reset an owner's
+authenticator. Admins retain these controls for other accounts.
+
+A project restriction on an API token requires its organization. An app restriction requires
+both parents. An organization-wide `gate:feed` token cannot carry a project or app restriction.
+Reissue existing tokens with incomplete scopes before upgrading.
 
 ## Findings And Signals
 

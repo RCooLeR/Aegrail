@@ -1060,6 +1060,7 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
     status: "active",
     two_factor_required: true
   });
+  const canManageOwners = currentUser?.access_level === "owner";
   const canManage = !currentUser || ["owner", "admin"].includes(currentUser.access_level);
 
   async function refreshUsers() {
@@ -1144,7 +1145,7 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
           <TextInput label="Name" value={form.display_name} onChange={(display_name) => setForm((current) => ({ ...current, display_name }))} />
           <label>Password<input className="in" minLength={12} required type="password" value={form.password} onChange={(event) => setForm((current) => ({ ...current, password: event.target.value }))} /></label>
           <label>Access<select className="in" value={form.access_level} onChange={(event) => setForm((current) => ({ ...current, access_level: event.target.value }))}>
-            <option value="owner">Owner</option>
+            {canManageOwners && <option value="owner">Owner</option>}
             <option value="admin">Admin</option>
             <option value="operator">Operator</option>
             <option value="viewer">Viewer</option>
@@ -1166,13 +1167,13 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
               {users.map((user) => (
                 <tr key={user.id}>
                   <td><strong>{user.display_name || user.email}</strong><small>{user.email}</small></td>
-                  <td><select className="in" value={user.access_level} onChange={(event) => void saveUser(user, { access_level: event.target.value })}>
-                    <option value="owner">Owner</option>
+                  <td><select className="in" disabled={!canManageOwners && user.access_level === "owner"} value={user.access_level} onChange={(event) => void saveUser(user, { access_level: event.target.value })}>
+                    {(canManageOwners || user.access_level === "owner") && <option value="owner">Owner</option>}
                     <option value="admin">Admin</option>
                     <option value="operator">Operator</option>
                     <option value="viewer">Viewer</option>
                   </select></td>
-                  <td><select className="in" value={user.status} onChange={(event) => void saveUser(user, { status: event.target.value })}>
+                  <td><select className="in" disabled={!canManageOwners && user.access_level === "owner"} value={user.status} onChange={(event) => void saveUser(user, { status: event.target.value })}>
                     <option value="active">Active</option>
                     <option value="invited">Invited</option>
                     <option value="disabled">Disabled</option>
@@ -1188,7 +1189,7 @@ function UserAccessManager({ currentUser, scope }: { currentUser?: HubUser; scop
                   <td>{user.identity_linked ? <StatusPill value="linked" /> : <small>not linked</small>}</td>
                   <td><small>{user.last_login_at ? formatDate(user.last_login_at) : "never"}</small></td>
                   <td>
-                    {user.two_factor_enabled && (
+                    {user.two_factor_enabled && (canManageOwners || user.access_level !== "owner") && (
                       <div className="cell-actions">
                         <button
                           className="btn"

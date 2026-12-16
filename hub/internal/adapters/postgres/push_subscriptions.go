@@ -18,23 +18,65 @@ func NewHubPushSubscriptionRepository(pool *pgxpool.Pool) *HubPushSubscriptionRe
 }
 
 func (r *HubPushSubscriptionRepository) SaveHubPushSubscription(ctx context.Context, subscription domain.HubPushSubscription) (domain.HubPushSubscription, error) {
+	// Lock a stable row before counting. A concurrent enrollment for the
+	// same user must see the previous transaction's committed subscription.
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return domain.HubPushSubscription{}, err
+	}
+	defer tx.Rollback(ctx)
+	var id string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM hub_users WHERE id=$1 FOR UPDATE`, subscription.UserID).Scan(&id); err != nil {
+		return domain.HubPushSubscription{}, err
+	}
+	var count int
+	var exists bool
+	err = tx.QueryRow(ctx, `SELECT count(*),coalesce(bool_or(endpoint=$2),false)
+		FROM hub_push_subscriptions WHERE user_id=$1`, subscription.UserID, subscription.Endpoint).Scan(&count, &exists)
+	if err != nil {
+		return domain.HubPushSubscription{}, err
+	}
+	if !exists && count >= domain.MaxPushSubscriptionsPerUser {
+		// Recycle only a disabled entry, keeping the total row count bounded.
+		tag, err := tx.Exec(ctx, `DELETE FROM hub_push_subscriptions WHERE id=(
+			SELECT id FROM hub_push_subscriptions WHERE user_id=$1 AND status='disabled'
+			ORDER BY updated_at LIMIT 1 FOR UPDATE)`, subscription.UserID)
+		if err != nil {
+			return domain.HubPushSubscription{}, err
+		}
+		if tag.RowsAffected() == 0 {
+			return domain.HubPushSubscription{}, errors.New("push subscription limit reached")
+		}
+	}
 	query := `INSERT INTO hub_push_subscriptions (
 			user_id, endpoint, p256dh, auth, user_agent, status, last_seen_at
 		) VALUES ($1, $2, $3, $4, $5, 'active', now())
 		ON CONFLICT (endpoint) DO UPDATE SET
-			user_id = EXCLUDED.user_id,
 			p256dh = EXCLUDED.p256dh,
 			auth = EXCLUDED.auth,
 			user_agent = EXCLUDED.user_agent,
 			status = 'active',
 			updated_at = now(),
 			last_seen_at = now()
+		WHERE hub_push_subscriptions.user_id=EXCLUDED.user_id
 		RETURNING ` + hubPushSubscriptionColumns
-	return scanHubPushSubscription(r.pool.QueryRow(ctx, query, subscription.UserID, subscription.Endpoint, subscription.P256DH, subscription.Auth, subscription.UserAgent))
+	saved, err := scanHubPushSubscription(tx.QueryRow(ctx, query, subscription.UserID, subscription.Endpoint, subscription.P256DH, subscription.Auth, subscription.UserAgent))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.HubPushSubscription{}, errors.New("push endpoint cannot be registered")
+	}
+	if err != nil {
+		return domain.HubPushSubscription{}, err
+	}
+	return saved, tx.Commit(ctx)
 }
 
 func (r *HubPushSubscriptionRepository) ListActiveHubPushSubscriptions(ctx context.Context) ([]domain.HubPushSubscription, error) {
-	rows, err := r.pool.Query(ctx, `SELECT `+hubPushSubscriptionColumns+` FROM hub_push_subscriptions WHERE status = 'active' ORDER BY updated_at DESC`)
+	rows, err := r.pool.Query(ctx, `SELECT `+hubPushSubscriptionColumns+` FROM (
+		SELECT *, row_number() OVER (PARTITION BY user_id ORDER BY updated_at DESC,id) AS position
+		FROM hub_push_subscriptions
+		WHERE status = 'active' AND user_id IS NOT NULL AND octet_length(endpoint)<=$1
+			AND octet_length(user_agent)<=$2 AND octet_length(auth)<=24 AND octet_length(p256dh)<=88
+	) AS bounded WHERE position<=$3 ORDER BY updated_at DESC`, domain.MaxPushEndpointBytes, domain.MaxPushUserAgentBytes, domain.MaxPushSubscriptionsPerUser)
 	if err != nil {
 		return nil, err
 	}

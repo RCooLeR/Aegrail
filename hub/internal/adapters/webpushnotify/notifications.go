@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -91,8 +94,29 @@ func NewNotificationSink(repository ports.PushSubscriptionRepository, config Con
 		minSeverity: minSeverity,
 		events:      events,
 		ttl:         ttl,
-		client:      &http.Client{Timeout: timeout},
+		client: &http.Client{
+			Timeout:       timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			Transport: &http.Transport{
+				DialContext:       (&net.Dialer{Timeout: timeout, Control: checkPushAddress}).DialContext,
+				IdleConnTimeout:   time.Minute,
+				ForceAttemptHTTP2: true,
+			},
+		},
 	}, nil
+}
+
+// Control receives the numeric address selected for each socket. This avoids
+// a second name lookup between validation and the connection.
+func checkPushAddress(_, address string, _ syscall.RawConn) error {
+	peer, err := netip.ParseAddrPort(address)
+	ip := peer.Addr().Unmap()
+	if err != nil || peer.Port() != 443 || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" ||
+		netip.MustParsePrefix("100.64.0.0/10").Contains(ip) || netip.MustParsePrefix("0.0.0.0/8").Contains(ip) ||
+		netip.MustParsePrefix("64:ff9b::/96").Contains(ip) || netip.MustParsePrefix("64:ff9b:1::/48").Contains(ip) {
+		return fmt.Errorf("invalid push service address")
+	}
+	return nil
 }
 
 func (s *NotificationSink) NotifyHubFinding(ctx context.Context, notification ports.HubFindingNotification) error {
@@ -132,6 +156,11 @@ func (s *NotificationSink) shouldSend(notification ports.HubFindingNotification)
 }
 
 func (s *NotificationSink) send(ctx context.Context, subscription domain.HubPushSubscription, payload []byte) error {
+	if err := subscription.Validate(); err != nil {
+		// A stale subscription cannot be retried into validity. Skip it without
+		// causing retries of every other device's notification.
+		return nil
+	}
 	response, err := webpush.SendNotificationWithContext(ctx, payload, &webpush.Subscription{
 		Endpoint: subscription.Endpoint,
 		Keys: webpush.Keys{

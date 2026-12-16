@@ -60,12 +60,12 @@ func rotateInventoryAgentKeyHandler(hub *hubapp.Hub, options HubOptions) http.Ha
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"agent": map[string]any{
-				"id":                       string(rotated.Agent.ID),
-				"agent_id":                 rotated.Agent.AgentID,
-				"fingerprint":              rotated.Fingerprint,
-				"node_public_key":          rotated.NodePublicKey,
-				"previous_key_active":      rotated.Agent.PreviousNodePublicKey != "",
-				"key_rotated_at":           rotated.Agent.KeyRotatedAt,
+				"id":                  string(rotated.Agent.ID),
+				"agent_id":            rotated.Agent.AgentID,
+				"fingerprint":         rotated.Fingerprint,
+				"node_public_key":     rotated.NodePublicKey,
+				"previous_key_active": hubapp.PreviousAgentKeyActive(rotated.Agent, options.Now()),
+				"key_rotated_at":      rotated.Agent.KeyRotatedAt,
 			},
 			"node_secret":     rotated.NodeSecret,
 			"node_public_key": rotated.NodePublicKey,

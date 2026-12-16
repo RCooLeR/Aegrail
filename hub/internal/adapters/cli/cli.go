@@ -260,6 +260,7 @@ func hubServeCommand(meta domain.AppMeta) *urfavecli.Command {
 				WireTimestampSkew:   c.Duration("wire-timestamp-skew"),
 				DashboardDir:        c.String("dashboard-dir"),
 				DashboardCSRFSecret: container.Config.Hub.UserSecretKey,
+				SetupToken:          container.Config.Hub.SetupToken,
 				PushVAPIDPublicKey:  container.Config.Notifications.Push.VAPIDPublicKey,
 				TrustedProxyCIDRs:   container.Config.Hub.TrustedProxyCIDRs,
 				HealthCheck:         container.HealthCheck,
@@ -271,7 +272,7 @@ func hubServeCommand(meta domain.AppMeta) *urfavecli.Command {
 				container.Logger.Info().Str("issuer", signIn.Issuer).Msg("single sign-on enabled")
 			}
 			if exists, err := container.Hub.HubUsersExist(ctx); err == nil && !exists {
-				container.Logger.Warn().Msg("no dashboard account exists: the first visit to the dashboard creates the owner")
+				container.Logger.Warn().Msg("no dashboard account exists, set AEGRAIL_HUB_SETUP_TOKEN to enable first owner setup")
 			}
 			addr := c.String("addr")
 			handler := httpadapter.NewHubRouter(meta, container.Hub, routerOptions)

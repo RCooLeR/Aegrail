@@ -143,12 +143,15 @@ func (u *Users) CreateFirstHubUser(_ context.Context, user domain.HubUser) (doma
 	return created, err == nil, err
 }
 
-func (u *Users) UpdateHubUser(_ context.Context, userID domain.ID, update domain.HubUserUpdate) (domain.HubUser, error) {
+func (u *Users) UpdateHubUser(_ context.Context, userID domain.ID, update domain.HubUserUpdate, canManageOwners bool) (domain.HubUser, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	user, ok := u.users[userID]
 	if !ok {
 		return domain.HubUser{}, ports.ErrHubNotFound
+	}
+	if !canManageOwners && (user.AccessLevel == "owner" || update.AccessLevel == "owner") {
+		return domain.HubUser{}, ports.ErrHubOwnerRequired
 	}
 	if activeOwner(user.AccessLevel, user.Status) && !activeOwner(update.AccessLevel, update.Status) && !u.anotherActiveOwnerLocked(userID) {
 		return domain.HubUser{}, ports.ErrHubLastOwner
@@ -175,12 +178,15 @@ func (u *Users) anotherActiveOwnerLocked(userID domain.ID) bool {
 	return false
 }
 
-func (u *Users) DeleteHubUser(_ context.Context, userID domain.ID) (int, error) {
+func (u *Users) DeleteHubUser(_ context.Context, userID domain.ID, canManageOwners bool) (int, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	user, ok := u.users[userID]
 	if !ok {
 		return 0, ports.ErrHubNotFound
+	}
+	if !canManageOwners && user.AccessLevel == "owner" {
+		return 0, ports.ErrHubOwnerRequired
 	}
 	if activeOwner(user.AccessLevel, user.Status) && !u.anotherActiveOwnerLocked(userID) {
 		return 0, ports.ErrHubLastOwner
@@ -339,9 +345,12 @@ func (u *Users) AcceptHubUserTOTPStep(_ context.Context, userID domain.ID, step 
 	return true, nil
 }
 
-func (u *Users) DisableHubUserTOTP(_ context.Context, userID domain.ID) error {
+func (u *Users) DisableHubUserTOTP(_ context.Context, userID domain.ID, canManageOwners bool) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if !canManageOwners && u.users[userID].AccessLevel == "owner" {
+		return ports.ErrHubOwnerRequired
+	}
 	delete(u.totp, userID)
 	return nil
 }

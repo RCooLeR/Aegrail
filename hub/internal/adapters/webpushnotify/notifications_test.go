@@ -2,6 +2,7 @@ package webpushnotify
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -112,4 +113,28 @@ func (memoryPushSubscriptions) DisableHubPushSubscription(context.Context, strin
 
 func (memoryPushSubscriptions) DeleteHubPushSubscription(context.Context, domain.ID, string) (bool, error) {
 	return false, nil
+}
+
+func TestDeliveryRefusesRedirectsAndUnsafeStoredSubscriptions(t *testing.T) {
+	sink, err := NewNotificationSink(memoryPushSubscriptions{}, Config{PublicKey: "test", PrivateKey: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sink.client.CheckRedirect == nil || sink.client.CheckRedirect(&http.Request{}, nil) == nil {
+		t.Error("redirects allowed")
+	}
+	if err := sink.send(t.Context(), domain.HubPushSubscription{Endpoint: "https://example.invalid/legacy"}, nil); err != nil {
+		t.Error("invalid legacy subscription should be skipped without retry")
+	}
+}
+
+func TestPushDialAddress(t *testing.T) {
+	for _, address := range []string{"127.0.0.1:443", "[::ffff:10.0.0.1]:443", "[::1]:443", "169.254.1.1:443", "100.64.0.1:443", "[fc00::1]:443", "8.8.8.8:80"} {
+		if checkPushAddress("tcp", address, nil) == nil {
+			t.Errorf("accepted %s", address)
+		}
+	}
+	if err := checkPushAddress("tcp", "8.8.8.8:443", nil); err != nil {
+		t.Fatal(err)
+	}
 }

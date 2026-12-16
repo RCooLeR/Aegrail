@@ -89,3 +89,26 @@ func TestWriteTimelineCSVSortsAndEncodesTimelineEvents(t *testing.T) {
 		t.Fatalf("report generated time = %q, want %q", got, want)
 	}
 }
+
+func TestWriteTimelineCSVProtectsAllTextCells(t *testing.T) {
+	var out bytes.Buffer
+	report := TimelineCSVReport{
+		Scope:  TimelineCSVScope{Organization: "=1+2", Project: "shop"},
+		Events: []TimelineCSVRecord{{Message: " \t+1", Target: "@name", Host: "-1", Agent: "\r\n=1", Type: "＝1"}},
+	}
+	if err := WriteTimelineCSV(&out, report); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(&out).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{2, 7, 9, 11, 12, 13} {
+		if rows[1][i][0] != '\'' {
+			t.Errorf("cell %d is not text", i)
+		}
+	}
+	if rows[1][3] != "shop" {
+		t.Fatal("ordinary cell changed")
+	}
+}

@@ -144,7 +144,7 @@ func findHubUser(row pgx.Row) (domain.HubUser, bool, error) {
 	return user, true, nil
 }
 
-func (r *HubUserRepository) UpdateHubUser(ctx context.Context, userID domain.ID, update domain.HubUserUpdate) (domain.HubUser, error) {
+func (r *HubUserRepository) UpdateHubUser(ctx context.Context, userID domain.ID, update domain.HubUserUpdate, canManageOwners bool) (domain.HubUser, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return domain.HubUser{}, err
@@ -160,6 +160,9 @@ func (r *HubUserRepository) UpdateHubUser(ctx context.Context, userID domain.ID,
 	}
 	if err != nil {
 		return domain.HubUser{}, err
+	}
+	if !canManageOwners && (current.AccessLevel == "owner" || update.AccessLevel == "owner") {
+		return domain.HubUser{}, ports.ErrHubOwnerRequired
 	}
 	if hubUserIsActiveOwner(current.AccessLevel, current.Status) && !hubUserIsActiveOwner(update.AccessLevel, update.Status) {
 		ok, err := txHasAnotherActiveOwner(ctx, tx, userID)
@@ -198,7 +201,7 @@ func (r *HubUserRepository) UpdateHubUser(ctx context.Context, userID domain.ID,
 	return updated, nil
 }
 
-func (r *HubUserRepository) DeleteHubUser(ctx context.Context, userID domain.ID) (int, error) {
+func (r *HubUserRepository) DeleteHubUser(ctx context.Context, userID domain.ID, canManageOwners bool) (int, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
@@ -215,6 +218,9 @@ func (r *HubUserRepository) DeleteHubUser(ctx context.Context, userID domain.ID)
 	}
 	if err != nil {
 		return 0, err
+	}
+	if !canManageOwners && accessLevel == "owner" {
+		return 0, ports.ErrHubOwnerRequired
 	}
 	if hubUserIsActiveOwner(accessLevel, status) {
 		ok, err := txHasAnotherActiveOwner(ctx, tx, userID)
@@ -489,8 +495,20 @@ func (r *HubUserRepository) AcceptHubUserTOTPStep(ctx context.Context, userID do
 	return tag.RowsAffected() == 1, nil
 }
 
-func (r *HubUserRepository) DisableHubUserTOTP(ctx context.Context, userID domain.ID) error {
-	_, err := r.pool.Exec(ctx, `DELETE FROM hub_user_totp WHERE user_id = $1`, userID)
+func (r *HubUserRepository) DisableHubUserTOTP(ctx context.Context, userID domain.ID, canManageOwners bool) error {
+	// Lock the account through the delete so a concurrent promotion cannot
+	// turn an administrator's reset into an owner reset.
+	var allowed bool
+	err := r.pool.QueryRow(ctx, `
+		WITH target AS (
+			SELECT id FROM hub_users WHERE id=$1 AND ($2 OR access_level <> 'owner') FOR UPDATE
+		), removed AS (
+			DELETE FROM hub_user_totp WHERE user_id IN (SELECT id FROM target)
+		)
+		SELECT EXISTS (SELECT 1 FROM target)`, userID, canManageOwners).Scan(&allowed)
+	if err == nil && !allowed {
+		return ports.ErrHubOwnerRequired
+	}
 	return err
 }
 

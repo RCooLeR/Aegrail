@@ -117,12 +117,18 @@ func crawlRenderedPage(ctx context.Context, pageURL *url.URL, input BrowserCrawl
 		Scripts:   []BrowserScriptObservation{},
 	}
 
+	proxy, closeProxy, err := startRenderedProxy(ctx, renderedDialer.DialContext)
+	if err != nil {
+		return page, fmt.Errorf("start rendered crawl proxy: %w", err)
+	}
+	defer closeProxy()
+
 	chromeRuntime, err := newRenderedChromeRuntime()
 	if err != nil {
 		return page, fmt.Errorf("rendered chrome runtime setup failed: %w", err)
 	}
 
-	options := renderedChromeAllocatorOptions(userAgent, chromeRuntime, input.DisableImages)
+	options := renderedChromeAllocatorOptions(userAgent, chromeRuntime, input.DisableImages, proxy)
 	allocatorCtx, cancelAllocator := chromedp.NewExecAllocator(ctx, options...)
 
 	browserCtx, cancelBrowser := chromedp.NewContext(allocatorCtx, chromedp.WithErrorf(func(string, ...any) {}))
@@ -281,13 +287,19 @@ func newRenderedChromeRuntime() (renderedChromeRuntime, error) {
 	return runtime, nil
 }
 
-func renderedChromeAllocatorOptions(userAgent string, runtime renderedChromeRuntime, disableImages bool) []chromedp.ExecAllocatorOption {
+func renderedChromeAllocatorOptions(userAgent string, runtime renderedChromeRuntime, disableImages bool, proxy string) []chromedp.ExecAllocatorOption {
 	options := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	if chromePath := renderedChromeExecPath(); chromePath != "" {
 		options = append(options, chromedp.ExecPath(chromePath))
 	}
 	options = append(options,
 		chromedp.UserAgent(userAgent),
+		chromedp.ProxyServer(proxy),
+		// Chromium otherwise sends loopback and link-local requests directly.
+		chromedp.Flag("proxy-bypass-list", "<-loopback>"),
+		chromedp.Flag("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"),
+		chromedp.Flag("disable-quic", true),
+		chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"),
 		chromedp.UserDataDir(runtime.UserData),
 		chromedp.Env(renderedChromeEnvVars(runtime)...),
 		chromedp.NoDefaultBrowserCheck,

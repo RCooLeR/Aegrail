@@ -68,8 +68,11 @@ Owners can inspect database size and core table estimates through
 
 First visit:
 
-- While no dashboard account exists, `hub serve` logs `no dashboard account exists` and the first
-  visit to `/dashboard/` shows the setup form. That first account becomes the owner.
+- Before starting a new Hub, set `AEGRAIL_HUB_SETUP_TOKEN` to a separate random value of at least
+  32 characters. Generate it in a password manager. Keep it separate from `AEGRAIL_HUB_USER_SECRET`.
+- Open `/dashboard/` over HTTPS or localhost and enter the token to create the first owner.
+  Setup stays closed if the token is missing or too short. Remove the variable after setup.
+  Existing accounts sign in without it.
 - The owner then turns the authenticator app on (QR code) and signs in again with the password and
   a code. Link Google afterwards under Settings, Sign-in security.
 
@@ -80,8 +83,8 @@ Dashboard authentication lockout:
 - Successful login resets the failed counter.
 - Setup, sign-in, Google, authenticator, lockout, and logout events are stored in `hub_auth_events`.
 
-Lost authenticator (there are no recovery codes): an admin turns it off on the Users page, or on
-the server:
+For a lost authenticator, an administrator can turn it off on the Users page. Only owners
+can do this for owner accounts. The server operator can also run the recovery command.
 
 ```powershell
 go run ./cmd/hub users reset-authenticator --email owner@example.test

@@ -226,6 +226,28 @@ func TestIngestEventsReturns503OnTransientAgentLookupAndSaveErrors(t *testing.T)
 		t.Fatalf("Marshal: %v", err)
 	}
 
+	t.Run("oversized encrypted batch is rejected before storage", func(t *testing.T) {
+		router := NewHubRouter(domain.AppMeta{Name: "Aegrail"}, hubapp.New(hubapp.Dependencies{
+			Inventory: baseInventory,
+			Ingest:    failingSaveIngestRepository{err: errors.New("unexpected storage call")},
+		}), HubOptions{WirePrivateKey: hubPrivate, Now: func() time.Time { return now }})
+		events := strings.Repeat(`{"type":"test.event"},`, hubapp.MaxIngestEvents) + `{"type":"test.event"}`
+		batch := strings.Replace(string(plaintext), `{"time":"2026-05-17T01:02:03Z","type":"test.event"}`, events, 1)
+		env, err := wire.EncryptV2([]byte(batch), agent.AgentID, nodePrivate, hubPublic, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/v1/ingest/events", bytes.NewReader(body)))
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d", response.Code)
+		}
+	})
+
 	t.Run("agent lookup db error returns 503 not 401", func(t *testing.T) {
 		router := NewHubRouter(
 			domain.AppMeta{Name: "Aegrail"},
@@ -295,7 +317,7 @@ func TestSignInRateLimiterIsolatesForwardedClientsBehindTrustedProxy(t *testing.
 	_, caddyNet, _ := net.ParseCIDR("172.18.0.0/16")
 	router, _ := newSignInRouter(t, HubOptions{TrustedProxyCIDRs: []*net.IPNet{caddyNet}})
 	owner := &signInClient{t: t, router: router}
-	expect(t, owner.do(http.MethodPost, "/api/v1/setup", map[string]string{"email": "owner@example.test", "password": routerTestPassword}), http.StatusCreated, "")
+	expect(t, owner.do(http.MethodPost, "/api/v1/setup", map[string]string{"setup_token": routerSetupToken, "email": "owner@example.test", "password": routerTestPassword}), http.StatusCreated, "")
 
 	sendFrom := func(clientIP string, login string, password string) *httptest.ResponseRecorder {
 		payload, _ := json.Marshal(map[string]string{"login": login, "password": password})

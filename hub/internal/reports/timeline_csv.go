@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/rcooler/aegrail/hub/internal/domain"
 )
@@ -109,7 +110,7 @@ func WriteTimelineCSV(w io.Writer, report TimelineCSVReport) error {
 		return err
 	}
 	for _, event := range report.Events {
-		if err := writer.Write([]string{
+		row := []string{
 			csvTime(event.EventTime),
 			csvTime(event.ReceivedAt),
 			report.Scope.Organization,
@@ -130,12 +131,30 @@ func WriteTimelineCSV(w io.Writer, report TimelineCSVReport) error {
 			event.LabelsJSON,
 			event.PayloadJSON,
 			csvTime(report.GeneratedAt),
-		}); err != nil {
+		}
+		for i, cell := range row {
+			row[i] = spreadsheetText(cell)
+		}
+		if err := writer.Write(row); err != nil {
 			return err
 		}
 	}
 	writer.Flush()
 	return writer.Error()
+}
+
+// CSV quoting protects field boundaries, but a spreadsheet can still evaluate
+// a quoted value. Force formula-like cells to text at the export boundary.
+func spreadsheetText(value string) string {
+	for _, r := range value {
+		if strings.ContainsRune("=+-@＝＋－＠\t\r\n", r) {
+			return "'" + value
+		}
+		if !unicode.IsSpace(r) && !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) {
+			break
+		}
+	}
+	return value
 }
 
 func timelineCSVRecord(event domain.TimelineEvent) TimelineCSVRecord {

@@ -14,6 +14,7 @@ import (
 // their own identity; an administrator can only turn a lost authenticator off.
 
 type CreateHubUserInput struct {
+	CanManageOwners   bool
 	Email             string
 	DisplayName       string
 	AccessLevel       string
@@ -23,6 +24,7 @@ type CreateHubUserInput struct {
 }
 
 type UpdateHubUserInput struct {
+	CanManageOwners   bool
 	UserID            string
 	DisplayName       string
 	AccessLevel       string
@@ -31,7 +33,8 @@ type UpdateHubUserInput struct {
 }
 
 type DeleteHubUserInput struct {
-	UserID string
+	CanManageOwners bool
+	UserID          string
 }
 
 type ListHubAuthEventsInput struct {
@@ -51,6 +54,9 @@ func (h *Hub) CreateHubUser(ctx context.Context, input CreateHubUserInput) (doma
 	accessLevel, err := normalizeHubUserAccessLevel(input.AccessLevel)
 	if err != nil {
 		return domain.HubUser{}, err
+	}
+	if accessLevel == "owner" && !input.CanManageOwners {
+		return domain.HubUser{}, ErrHubOwnerRequired
 	}
 	status, err := normalizeHubUserStatus(input.Status)
 	if err != nil {
@@ -123,11 +129,14 @@ func (h *Hub) UpdateHubUser(ctx context.Context, input UpdateHubUserInput) (doma
 	if err != nil {
 		return domain.HubUser{}, err
 	}
+	if accessLevel == "owner" && !input.CanManageOwners {
+		return domain.HubUser{}, ErrHubOwnerRequired
+	}
 	status, err := normalizeHubUserStatus(input.Status)
 	if err != nil {
 		return domain.HubUser{}, err
 	}
-	if err := h.ensureAnotherActiveOwnerUnless(ctx, userID, accessLevel == "owner" && status == "active"); err != nil {
+	if err := h.ensureAnotherActiveOwnerUnless(ctx, userID, input.CanManageOwners, accessLevel == "owner" && status == "active"); err != nil {
 		return domain.HubUser{}, err
 	}
 	return h.users.UpdateHubUser(ctx, userID, domain.HubUserUpdate{
@@ -135,7 +144,7 @@ func (h *Hub) UpdateHubUser(ctx context.Context, input UpdateHubUserInput) (doma
 		AccessLevel:       accessLevel,
 		Status:            status,
 		TwoFactorRequired: input.TwoFactorRequired,
-	})
+	}, input.CanManageOwners)
 }
 
 // DeleteHubUser removes an account; the repository refuses to remove the last active owner.
@@ -147,10 +156,10 @@ func (h *Hub) DeleteHubUser(ctx context.Context, input DeleteHubUserInput) error
 	if userID == "" {
 		return errors.New("user id is required")
 	}
-	if err := h.ensureAnotherActiveOwnerUnless(ctx, userID, false); err != nil {
+	if err := h.ensureAnotherActiveOwnerUnless(ctx, userID, input.CanManageOwners, false); err != nil {
 		return err
 	}
-	remaining, err := h.users.DeleteHubUser(ctx, userID)
+	remaining, err := h.users.DeleteHubUser(ctx, userID, input.CanManageOwners)
 	if err != nil {
 		return err
 	}
@@ -162,13 +171,16 @@ func (h *Hub) DeleteHubUser(ctx context.Context, input DeleteHubUserInput) error
 
 // ensureAnotherActiveOwnerUnless refuses to change or remove the last active owner. The repository
 // checks again inside its transaction; this answers early and keeps the rule testable.
-func (h *Hub) ensureAnotherActiveOwnerUnless(ctx context.Context, userID domain.ID, staysActiveOwner bool) error {
+func (h *Hub) ensureAnotherActiveOwnerUnless(ctx context.Context, userID domain.ID, canManageOwners, staysActiveOwner bool) error {
 	user, ok, err := h.users.FindHubUserByID(ctx, userID)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return ErrHubNotFound
+	}
+	if user.AccessLevel == "owner" && !canManageOwners {
+		return ErrHubOwnerRequired
 	}
 	if staysActiveOwner || !hubUserIsActiveOwner(user) {
 		return nil

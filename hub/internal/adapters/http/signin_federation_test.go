@@ -301,7 +301,7 @@ func TestGoogleLinkNeedsTheStartingSession(t *testing.T) {
 	issuer := newMockIssuer(t)
 	router, _ := newSignInRouter(t, HubOptions{Now: now, Federation: newTestFederation(t, issuer), PublicURL: federationPublicURL})
 	owner := &signInClient{t: t, router: router}
-	expect(t, owner.do(http.MethodPost, "/api/v1/setup", map[string]string{"email": "owner@example.test", "password": routerTestPassword}), http.StatusCreated, "")
+	expect(t, owner.do(http.MethodPost, "/api/v1/setup", map[string]string{"setup_token": routerSetupToken, "email": "owner@example.test", "password": routerTestPassword}), http.StatusCreated, "")
 	location, attempt := owner.startFederation(map[string]any{"link": true})
 	expect(t, owner.do(http.MethodDelete, "/api/v1/session", nil), http.StatusNoContent, "")
 	if landing, _ := owner.callback(issuer.authorize(t, location, "google-subject-1"), attempt); landing != "http://127.0.0.1:8787/dashboard/?link=failed" {

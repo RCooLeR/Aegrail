@@ -109,7 +109,7 @@ func TestHubUserRepositoryIntegration(t *testing.T) {
 	if reloaded, _, _ := repo.FindHubUserByID(ctx, user.ID); !reloaded.TOTPEnabled() {
 		t.Fatal("the user does not show the authenticator as on")
 	}
-	if err := repo.DisableHubUserTOTP(ctx, user.ID); err != nil {
+	if err := repo.DisableHubUserTOTP(ctx, user.ID, true); err != nil {
 		t.Fatalf("DisableHubUserTOTP: %v", err)
 	}
 	if accepted, _ := repo.AcceptHubUserTOTPStep(ctx, user.ID, 200); accepted {
@@ -206,10 +206,19 @@ func TestHubUserRepositoryProtectsLastOwnerIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create first: %v", err)
 	}
-	if _, err := repo.UpdateHubUser(ctx, first.ID, domain.HubUserUpdate{AccessLevel: "admin", Status: "active"}); !errors.Is(err, ports.ErrHubLastOwner) {
+	if _, err := repo.DeleteHubUser(ctx, first.ID, false); !errors.Is(err, ports.ErrHubOwnerRequired) {
+		t.Fatalf("admin delete owner: %v", err)
+	}
+	if err := repo.DisableHubUserTOTP(ctx, first.ID, false); !errors.Is(err, ports.ErrHubOwnerRequired) {
+		t.Fatalf("admin reset owner: %v", err)
+	}
+	if _, err := repo.UpdateHubUser(ctx, first.ID, domain.HubUserUpdate{AccessLevel: "viewer", Status: "active"}, false); !errors.Is(err, ports.ErrHubOwnerRequired) {
+		t.Fatalf("admin demote owner: %v", err)
+	}
+	if _, err := repo.UpdateHubUser(ctx, first.ID, domain.HubUserUpdate{AccessLevel: "admin", Status: "active"}, true); !errors.Is(err, ports.ErrHubLastOwner) {
 		t.Fatalf("downgrade last owner error = %v", err)
 	}
-	if _, err := repo.DeleteHubUser(ctx, first.ID); !errors.Is(err, ports.ErrHubLastOwner) {
+	if _, err := repo.DeleteHubUser(ctx, first.ID, true); !errors.Is(err, ports.ErrHubLastOwner) {
 		t.Fatalf("delete last owner error = %v", err)
 	}
 	second := authResetOwner()
@@ -222,16 +231,16 @@ func TestHubUserRepositoryProtectsLastOwnerIntegration(t *testing.T) {
 		ExpiresAt: time.Now().Add(time.Hour), CreatedAt: time.Now(), LastSeenAt: time.Now()}); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	if _, err := repo.UpdateHubUser(ctx, first.ID, domain.HubUserUpdate{AccessLevel: "owner", Status: "disabled"}); err != nil {
+	if _, err := repo.UpdateHubUser(ctx, first.ID, domain.HubUserUpdate{AccessLevel: "owner", Status: "disabled"}, true); err != nil {
 		t.Fatalf("disable first owner: %v", err)
 	}
 	if _, _, ok, _ := repo.FindHubUserBySessionTokenHash(ctx, tokenHash("first"), time.Now()); ok {
 		t.Fatal("a disabled account kept its session")
 	}
-	if remaining, err := repo.DeleteHubUser(ctx, first.ID); err != nil || remaining != 1 {
+	if remaining, err := repo.DeleteHubUser(ctx, first.ID, true); err != nil || remaining != 1 {
 		t.Fatalf("delete disabled owner = %d, %v", remaining, err)
 	}
-	if _, err := repo.DeleteHubUser(ctx, other.ID); !errors.Is(err, ports.ErrHubLastOwner) {
+	if _, err := repo.DeleteHubUser(ctx, other.ID, true); !errors.Is(err, ports.ErrHubLastOwner) {
 		t.Fatalf("delete remaining owner error = %v", err)
 	}
 }

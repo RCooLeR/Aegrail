@@ -47,6 +47,12 @@ func (h *Hub) CreateAPIToken(ctx context.Context, input CreateAPITokenInput) (Cr
 	if err != nil {
 		return CreatedAPIToken{}, err
 	}
+	org, project, app := strings.TrimSpace(input.OrganizationSlug), strings.TrimSpace(input.ProjectSlug), strings.TrimSpace(input.AppSlug)
+	for _, scope := range scopes {
+		if err := validateTokenTenant(scope, org, project, app); err != nil {
+			return CreatedAPIToken{}, err
+		}
+	}
 	var expiresAt *time.Time
 	if input.ExpiresAt != nil && !input.ExpiresAt.IsZero() {
 		utc := input.ExpiresAt.UTC()
@@ -63,9 +69,9 @@ func (h *Hub) CreateAPIToken(ctx context.Context, input CreateAPITokenInput) (Cr
 		TokenPrefix:      plaintext[:12],
 		TokenHash:        sum[:],
 		Scopes:           scopes,
-		OrganizationSlug: strings.TrimSpace(input.OrganizationSlug),
-		ProjectSlug:      strings.TrimSpace(input.ProjectSlug),
-		AppSlug:          strings.TrimSpace(input.AppSlug),
+		OrganizationSlug: org,
+		ProjectSlug:      project,
+		AppSlug:          app,
 		CreatedBy:        strings.TrimSpace(input.CreatedBy),
 		ExpiresAt:        expiresAt,
 	})
@@ -130,6 +136,10 @@ func (h *Hub) AuthenticateAPIToken(ctx context.Context, plaintext string, requir
 	if requiredScope != "" && !slices.Contains(token.Scopes, requiredScope) {
 		return domain.HubAPIToken{}, false, nil
 	}
+	// Check stored scopes too, including tokens issued before validation.
+	if validateTokenTenant(requiredScope, token.OrganizationSlug, token.ProjectSlug, token.AppSlug) != nil {
+		return domain.HubAPIToken{}, false, nil
+	}
 	if token.OrganizationSlug != "" && !strings.EqualFold(token.OrganizationSlug, strings.TrimSpace(org)) {
 		return domain.HubAPIToken{}, false, nil
 	}
@@ -141,6 +151,16 @@ func (h *Hub) AuthenticateAPIToken(ctx context.Context, plaintext string, requir
 	}
 	_ = h.apiTokens.TouchHubAPIToken(ctx, token.ID, now)
 	return token, true, nil
+}
+
+func validateTokenTenant(scope, org, project, app string) error {
+	if scope == APITokenScopeGateFeed && (project != "" || app != "") {
+		return errors.New("Gate feeds are organization-wide and cannot be scoped to a project or app")
+	}
+	if project != "" && strings.TrimSpace(org) == "" || app != "" && strings.TrimSpace(project) == "" {
+		return errors.New("project scopes require an organization and app scopes require a project")
+	}
+	return nil
 }
 
 func normalizeAPITokenScopes(scopes []string) ([]string, error) {

@@ -225,9 +225,11 @@ func splitRequestTarget(target string) (string, string, string) {
 	if strings.TrimSpace(target) == "" || target == "-" {
 		return "", "", ""
 	}
+	target = redaction.RedactResetPaths(target)
 	parsed, err := url.Parse(target)
 	if err != nil {
-		return target, "", redaction.RedactURL(target)
+		safe := redaction.RedactURL(target)
+		return safe, "", safe
 	}
 	path := parsed.Path
 	if path == "" && parsed.Opaque != "" {
@@ -237,7 +239,7 @@ func splitRequestTarget(target string) (string, string, string) {
 	if parsed.RawQuery != "" {
 		query = redaction.RedactQuery(parsed.RawQuery)
 	}
-	return path, query, redaction.RedactURL(target)
+	return redaction.RedactResetPaths(path), query, redaction.RedactURL(target)
 }
 
 func accessLogParser(path string) string {

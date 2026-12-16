@@ -368,3 +368,17 @@ func TestAccessLogFilterDropsWordPressCustomerPasswordRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestLogEventHidesResetPathsInEveryCopy(t *testing.T) {
+	for _, path := range []string{"/password/reset/example-value", "/RESET-PASSWORD/example-value?lang=en", "/fr/passwordreset/example-value", "/user/reset/23/456/example-value", "/%70assword%2Freset%2Fexample-value", "/reset_password/example-value%ZZ", "/password/reset/sample%20example-value", "/passwordreset/confirm/example-value"} {
+		line := `203.0.113.10 - - [12/May/2026:09:10:11 +0000] "GET ` + path + ` HTTP/1.1" 200 42 "https://example.test` + path + `" "Test"`
+		event := logLineEvent("/var/log/nginx/access.log", logLine{Text: line})
+		if event.Type != "log.access" || strings.Contains(fmt.Sprint(event), "example-value") {
+			t.Errorf("reset URL survived in log event for %s", path)
+		}
+	}
+	path, _, _ := splitRequestTarget("/shop/product/123?lang=en")
+	if path != "/shop/product/123" {
+		t.Fatal("ordinary path changed")
+	}
+}

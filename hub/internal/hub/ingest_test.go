@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -997,5 +998,56 @@ func TestRunAutoCorrelationSingleFlightRetriesFailedTriggersOnCoalescedRerun(t *
 	defer reportedMu.Unlock()
 	if len(reportedErrs) != 1 {
 		t.Fatalf("reported background errors = %v, want 1", reportedErrs)
+	}
+}
+
+func TestIngestRejectsExpansionAndFutureTime(t *testing.T) {
+	h := New(Dependencies{Inventory: newMemoryInventoryRepository(), Ingest: &memoryIngestRepository{}})
+	bootstrapDatabaseDiffInventory(t, t.Context(), h, "wordpress")
+	input := IngestEventsInput{OrganizationSlug: "acme", ProjectSlug: "customer-site", EnvironmentSlug: "production", AppSlug: "main-web", HostSlug: "web-01", AgentID: "agt_web_01", ExternalBatchID: "batch-limits", Events: []IngestEventInput{{Type: "log.line"}}}
+	if _, err := h.IngestEvents(t.Context(), input); err != nil {
+		t.Fatal(err)
+	}
+	input.ExternalBatchID = "batch-future"
+	input.Events[0].EventTime = time.Now().Add(24 * time.Hour)
+	if _, err := h.IngestEvents(t.Context(), input); err == nil {
+		t.Error("accepted far-future event")
+	}
+	input.ExternalBatchID = "batch-count"
+	input.Events = make([]IngestEventInput, 1001)
+	for i := range input.Events {
+		input.Events[i].Type = "log.line"
+	}
+	if _, err := h.IngestEvents(t.Context(), input); err == nil {
+		t.Error("accepted oversized event count")
+	}
+	input.ExternalBatchID = "batch-expanded"
+	input.Events = input.Events[:500]
+	input.Labels = map[string]string{"shared": strings.Repeat("a", 12000)}
+	if _, err := h.IngestEvents(t.Context(), input); err == nil {
+		t.Error("accepted oversized repeated labels")
+	}
+}
+
+func TestBuildIngestEventRedactsLegacyLogPaths(t *testing.T) {
+	input := IngestEventInput{Type: "log.access", Message: "GET /reset-password/example-value", Payload: map[string]any{"path": "/password/reset/example-value", "line": "GET /reset-password/example-value HTTP/1.1"}}
+	ev, err := (&Hub{}).buildIngestEvent(input, nil, time.Now())
+	if err != nil || strings.Contains(fmt.Sprint(ev), "example-value") {
+		t.Fatal("legacy log path was not redacted")
+	}
+}
+
+func TestEventTimeSkewBoundary(t *testing.T) {
+	received := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, offset := range []time.Duration{-48 * time.Hour, 5 * time.Minute, 5*time.Minute + time.Nanosecond} {
+		when := received.Add(offset)
+		event, err := (&Hub{}).buildIngestEvent(IngestEventInput{Type: "log.line", EventTime: when}, nil, received)
+		if offset > 5*time.Minute {
+			if err == nil {
+				t.Error("accepted timestamp after cutoff")
+			}
+		} else if err != nil || !event.EventTime.Equal(when) {
+			t.Fatalf("valid event at %v: %v", offset, err)
+		}
 	}
 }

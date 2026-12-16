@@ -71,8 +71,9 @@ the exact issuer and subject; an email address never links an account. A Google
 sign-in counts as strong enough without the Aegrail authenticator; a password
 sign-in of an account that requires 2FA needs the authenticator code.
 
-While no account exists, the first visit to the dashboard creates the owner
-(`POST /api/v1/setup`); `hub serve` logs a warning while that setup is open.
+While no account exists, `POST /api/v1/setup` requires the operator's
+`AEGRAIL_HUB_SETUP_TOKEN` to create the first owner. The Hub refuses setup
+if the variable is missing or shorter than 32 characters.
 
 Dashboard authentication keeps a small audit trail in PostgreSQL. The Hub records
 setup, login successes and failures, TOTP failures, Google sign-ins and their

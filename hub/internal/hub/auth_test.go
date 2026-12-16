@@ -309,7 +309,7 @@ func TestDisabledAccountLosesItsSessionAndIdentitySignIn(t *testing.T) {
 	hub, _ := newAuthHub(t)
 	ctx := context.Background()
 	owner := setUpOwner(t, hub)
-	second, err := hub.CreateHubUser(ctx, hubapp.CreateHubUserInput{Email: "second@example.test", AccessLevel: "owner", Password: testPassword})
+	second, err := hub.CreateHubUser(ctx, hubapp.CreateHubUserInput{CanManageOwners: true, Email: "second@example.test", AccessLevel: "owner", Password: testPassword})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -317,7 +317,7 @@ func TestDisabledAccountLosesItsSessionAndIdentitySignIn(t *testing.T) {
 	if err := hub.LinkIdentity(ctx, hubapp.LinkIdentityInput{AuthRequest: at(0), UserID: owner.User.ID, Issuer: issuer, Subject: "42"}); err != nil {
 		t.Fatalf("link: %v", err)
 	}
-	if _, err := hub.UpdateHubUser(ctx, hubapp.UpdateHubUserInput{UserID: string(owner.User.ID), AccessLevel: "owner", Status: "disabled"}); err != nil {
+	if _, err := hub.UpdateHubUser(ctx, hubapp.UpdateHubUserInput{CanManageOwners: true, UserID: string(owner.User.ID), AccessLevel: "owner", Status: "disabled"}); err != nil {
 		t.Fatalf("disable owner: %v", err)
 	}
 	if _, _, ok, _ := hub.HubSessionUser(ctx, owner.Token, testStart); ok {
@@ -326,10 +326,10 @@ func TestDisabledAccountLosesItsSessionAndIdentitySignIn(t *testing.T) {
 	if _, err := hub.SignInWithIdentity(ctx, hubapp.IdentitySignInInput{AuthRequest: at(0), Issuer: issuer, Subject: "42"}); !errors.Is(err, hubapp.ErrHubIdentityNotLinked) {
 		t.Fatalf("disabled account identity sign-in error = %v", err)
 	}
-	if _, err := hub.UpdateHubUser(ctx, hubapp.UpdateHubUserInput{UserID: string(second.ID), AccessLevel: "owner", Status: "disabled"}); !errors.Is(err, hubapp.ErrHubLastOwner) {
+	if _, err := hub.UpdateHubUser(ctx, hubapp.UpdateHubUserInput{CanManageOwners: true, UserID: string(second.ID), AccessLevel: "owner", Status: "disabled"}); !errors.Is(err, hubapp.ErrHubLastOwner) {
 		t.Fatalf("disabling the last owner error = %v", err)
 	}
-	if err := hub.DeleteHubUser(ctx, hubapp.DeleteHubUserInput{UserID: string(second.ID)}); !errors.Is(err, hubapp.ErrHubLastOwner) {
+	if err := hub.DeleteHubUser(ctx, hubapp.DeleteHubUserInput{CanManageOwners: true, UserID: string(second.ID)}); !errors.Is(err, hubapp.ErrHubLastOwner) {
 		t.Fatalf("deleting the last owner error = %v", err)
 	}
 }

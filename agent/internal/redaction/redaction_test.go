@@ -54,3 +54,13 @@ func TestRedactAnyRedactsNestedSensitiveFields(t *testing.T) {
 		t.Fatalf("redacted URL removed safe query value: %s", encoded["url"])
 	}
 }
+
+func TestRedactResetPathsPreservesRoute(t *testing.T) {
+	for _, raw := range []string{"/password/reset/sample", "/%70assword%2Freset%2Fsample", "/password/reset/sample%20value"} {
+		want := "GET /password/reset/[REDACTED]?lang=en HTTP/1.1"
+		got := RedactText("GET " + raw + "?lang=en HTTP/1.1")
+		if got != want || RedactText(got) != want {
+			t.Fatalf("redacted request = %q", got)
+		}
+	}
+}

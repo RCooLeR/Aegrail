@@ -28,7 +28,42 @@ var assignmentPattern = regexp.MustCompile(`(?i)\b(api[_-]?key|authorization|acc
 var authorizationPattern = regexp.MustCompile(`(?i)\b(auth|authorization)\s*[:=]\s*(bearer|basic)\s+[^&\s,;]+`)
 var cookiePattern = regexp.MustCompile(`(?i)\b(cookie|set-cookie)\s*:\s*[^\r\n]+`)
 
+// Keep the route for correlation, but never the one-time path components.
+// The same request may appear in a raw line, a referrer and parsed fields.
+var resetPath = regexp.MustCompile(`(?i)(/(?:password[/_-]?reset|reset[/_-]?password|(?:forgot|lost)[_-]?password|user/reset|reset)/+)[^?#\s"'<>]+`)
+var urlPart = regexp.MustCompile(`[^\s"'<>]+`)
+var pathEscape = regexp.MustCompile(`(?i)%[0-9a-f]{2}`)
+
+// RedactResetPaths masks password reset links while preserving the route.
+func RedactResetPaths(value string) string {
+	if strings.Contains(value, "%") {
+		value = urlPart.ReplaceAllStringFunc(value, func(part string) string {
+			if !strings.Contains(part, "%") {
+				return part
+			}
+			// Decode route characters only. Escaped delimiters inside a token
+			// must not terminate the match and expose the remainder.
+			decoded := part
+			for range 2 {
+				decoded = pathEscape.ReplaceAllStringFunc(decoded, func(s string) string {
+					c, _ := url.PathUnescape(s)
+					if strings.Contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ/-_%", c) {
+						return c
+					}
+					return s
+				})
+			}
+			if resetPath.MatchString(decoded) {
+				return resetPath.ReplaceAllString(decoded, "${1}"+marker)
+			}
+			return part
+		})
+	}
+	return resetPath.ReplaceAllString(value, "${1}"+marker)
+}
+
 func RedactText(value string) string {
+	value = RedactResetPaths(value)
 	redacted := authorizationPattern.ReplaceAllStringFunc(value, func(match string) string {
 		separator := strings.IndexAny(match, ":=")
 		if separator < 0 {
@@ -47,7 +82,7 @@ func RedactText(value string) string {
 }
 
 func RedactURL(value string) string {
-	parsed, err := url.Parse(value)
+	parsed, err := url.Parse(RedactResetPaths(value))
 	if err != nil {
 		return RedactText(value)
 	}
@@ -75,6 +110,11 @@ func RedactQuery(value string) string {
 	for key := range query {
 		if isSensitiveKey(key) {
 			query.Set(key, marker)
+		}
+	}
+	for key, values := range query {
+		for i, v := range values {
+			query[key][i] = RedactResetPaths(v)
 		}
 	}
 	return query.Encode()

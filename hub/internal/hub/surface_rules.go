@@ -60,7 +60,7 @@ func (h *Hub) EvaluateSurfaceAndInventoryEvents(ctx context.Context, orgID, proj
 			} else {
 				var latestForTarget *domain.HubFinding
 				for i := range recentTLSExpiring {
-					if !tlsExpiringFindingMatchesTarget(recentTLSExpiring[i], target) {
+					if recentTLSExpiring[i].AppID != appID || !tlsExpiringFindingMatchesTarget(recentTLSExpiring[i], target) {
 						continue
 					}
 					if latestForTarget == nil || recentTLSExpiring[i].LastEventAt.After(latestForTarget.LastEventAt) {
@@ -99,7 +99,7 @@ func (h *Hub) EvaluateSurfaceAndInventoryEvents(ctx context.Context, orgID, proj
 				})
 			} else {
 				for _, open := range openTLSExpiring {
-					if !tlsExpiringFindingMatchesTarget(open, target) {
+					if open.AppID != appID || !tlsExpiringFindingMatchesTarget(open, target) {
 						continue
 					}
 					if _, err := h.findings.UpdateHubFindingStatus(ctx, open.ID, envID, domain.HubFindingStatusUpdate{

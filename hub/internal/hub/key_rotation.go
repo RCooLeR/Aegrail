@@ -18,10 +18,14 @@ type RotateAgentKeyResult struct {
 	Fingerprint   string       `json:"fingerprint"`
 }
 
-// RotateAgentKey performs an explicit, operator-initiated zero-downtime key
-// rotation for an Agent. Existing keys never auto-expire; the previous public
-// key stays accepted until the Agent delivers its first valid batch using the
-// new key, at which point the previous key is cleared automatically.
+// PreviousAgentKeyActive bounds cutover even if the new key is never used.
+// Only the Hub's clock and recorded rotation time determine the deadline.
+func PreviousAgentKeyActive(agent domain.Agent, now time.Time) bool {
+	return strings.TrimSpace(agent.PreviousNodePublicKey) != "" && agent.KeyRotatedAt != nil &&
+		!now.Before(*agent.KeyRotatedAt) && now.Before(agent.KeyRotatedAt.Add(time.Hour))
+}
+
+// RotateAgentKey starts a cutover that ends on first use of the new key or after one hour.
 func (h *Hub) RotateAgentKey(ctx context.Context, agentRowID domain.ID, now time.Time) (RotateAgentKeyResult, error) {
 	if err := h.requireInventory(); err != nil {
 		return RotateAgentKeyResult{}, err
@@ -56,7 +60,7 @@ func (h *Hub) RotateAgentKey(ctx context.Context, agentRowID domain.ID, now time
 	}, nil
 }
 
-func (h *Hub) ClearPreviousAgentPublicKey(ctx context.Context, agentID string) error {
+func (h *Hub) ClearPreviousAgentPublicKey(ctx context.Context, agentID, currentPublicKey string) error {
 	if h == nil || h.inventory == nil || strings.TrimSpace(agentID) == "" {
 		return nil
 	}
@@ -64,5 +68,5 @@ func (h *Hub) ClearPreviousAgentPublicKey(ctx context.Context, agentID string) e
 	if !ok {
 		return nil
 	}
-	return rotator.ClearPreviousAgentPublicKey(ctx, strings.TrimSpace(agentID))
+	return rotator.ClearPreviousAgentPublicKey(ctx, strings.TrimSpace(agentID), currentPublicKey)
 }

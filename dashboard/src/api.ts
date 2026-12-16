@@ -241,7 +241,7 @@ export async function loadSession(scope: ApiScope) {
 }
 
 /** POST /api/v1/setup: the first visit creates the owner and signs it in. */
-export async function setUpHub(scope: ApiScope, input: { email: string; display_name: string; password: string }) {
+export async function setUpHub(scope: ApiScope, input: { setup_token: string; email: string; display_name: string; password: string }) {
   await signInClient(scope).send("POST", "/setup", { body: input });
 }
 

@@ -17,6 +17,8 @@ var ErrHubTOTPSetupExpired = errors.New("authenticator setup expired")
 
 var ErrHubNotFound = errors.New("resource not found")
 
+var ErrHubOwnerRequired = errors.New("only an owner can manage owner accounts")
+
 var ErrHubLastOwner = errors.New("at least one active owner must remain")
 
 var ErrHubUserExists = errors.New("hub user already exists")
@@ -33,8 +35,8 @@ type HubUserRepository interface {
 	// CreateFirstHubUser inserts the user only while no user exists, in one statement, and gives
 	// it the push subscriptions that have no user. created is false when a user already existed.
 	CreateFirstHubUser(ctx context.Context, user domain.HubUser) (created domain.HubUser, ok bool, err error)
-	UpdateHubUser(ctx context.Context, userID domain.ID, update domain.HubUserUpdate) (domain.HubUser, error)
-	DeleteHubUser(ctx context.Context, userID domain.ID) (remaining int, err error)
+	UpdateHubUser(ctx context.Context, userID domain.ID, update domain.HubUserUpdate, canManageOwners bool) (domain.HubUser, error)
+	DeleteHubUser(ctx context.Context, userID domain.ID, canManageOwners bool) (remaining int, err error)
 	RegisterHubLoginFailure(ctx context.Context, userID domain.ID, now time.Time, threshold int, lockDuration time.Duration) (domain.HubUser, bool, error)
 	// RecordHubLogin clears the failure count and sets last_login_at.
 	RecordHubLogin(ctx context.Context, userID domain.ID, at time.Time) error
@@ -56,7 +58,7 @@ type HubUserRepository interface {
 	EnableHubUserTOTP(ctx context.Context, userID domain.ID, tokenHash []byte, step int64, now time.Time) error
 	// AcceptHubUserTOTPStep records step when it is later than the last accepted one.
 	AcceptHubUserTOTPStep(ctx context.Context, userID domain.ID, step int64) (bool, error)
-	DisableHubUserTOTP(ctx context.Context, userID domain.ID) error
+	DisableHubUserTOTP(ctx context.Context, userID domain.ID, canManageOwners bool) error
 
 	FindHubUserIdentity(ctx context.Context, userID domain.ID) (domain.HubUserIdentity, bool, error)
 	FindHubUserByIdentity(ctx context.Context, issuer string, subject string) (domain.HubUser, bool, error)

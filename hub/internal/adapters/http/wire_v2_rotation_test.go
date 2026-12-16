@@ -36,10 +36,10 @@ func (r *rotatableHTTPInventoryRepo) RotateAgentPublicKey(_ context.Context, age
 	return domain.Agent{}, errors.New("agent not found")
 }
 
-func (r *rotatableHTTPInventoryRepo) ClearPreviousAgentPublicKey(_ context.Context, agentID string) error {
+func (r *rotatableHTTPInventoryRepo) ClearPreviousAgentPublicKey(_ context.Context, agentID, currentPublicKey string) error {
 	for hostID, agents := range r.agents {
 		for i, ag := range agents {
-			if ag.AgentID == agentID {
+			if ag.AgentID == agentID && ag.NodePublicKey == currentPublicKey {
 				ag.PreviousNodePublicKey = ""
 				r.agents[hostID][i] = ag
 			}
@@ -116,6 +116,29 @@ func TestWireV2ReplayCacheAndOptionalZeroDowntimeRotation(t *testing.T) {
 	bodyOld, _ := json.Marshal(envOld)
 	if _, _, err := decodeIngestBody(req, bodyOld, h, opts); err != nil {
 		t.Fatalf("old key failed during cutover: %v", err)
+	}
+
+	// An offline Agent must not extend the previous key's lifetime.
+	for _, elapsed := range []time.Duration{time.Hour, 24 * time.Hour} {
+		later := now.Add(elapsed)
+		lateOpts := opts
+		lateOpts.Now = func() time.Time { return later }
+		env, err := wire.Encrypt(plaintext, ag.AgentID, oldPriv, hubPub, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(env)
+		if _, _, err := decodeIngestBody(req, body, h, lateOpts); err == nil {
+			t.Errorf("previous key accepted after %s", elapsed)
+		}
+	}
+
+	// An older successful envelope must not retire a different rotation.
+	if err := h.ClearPreviousAgentPublicKey(t.Context(), ag.AgentID, oldPub); err != nil {
+		t.Fatal(err)
+	}
+	if repo.agents[hostID][0].PreviousNodePublicKey == "" {
+		t.Fatal("stale rotation cleared a newer key")
 	}
 
 	// 4. First valid batch with NEW key succeeds and auto-clears PreviousNodePublicKey.

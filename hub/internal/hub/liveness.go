@@ -279,7 +279,7 @@ func (h *Hub) EvaluateCollectorCoverageEvents(ctx context.Context, orgID, projec
 			dedupeKey := "collector-coverage-" + strings.TrimSpace(siteSlug)
 			var latestForSite *domain.HubFinding
 			for i := range recentCoverage {
-				if !coverageFindingMatchesSite(recentCoverage[i], siteSlug) {
+				if recentCoverage[i].AppID != appID || !coverageFindingMatchesSite(recentCoverage[i], siteSlug) {
 					continue
 				}
 				if latestForSite == nil || recentCoverage[i].LastEventAt.After(latestForSite.LastEventAt) ||
@@ -320,7 +320,7 @@ func (h *Hub) EvaluateCollectorCoverageEvents(ctx context.Context, orgID, projec
 			})
 		} else {
 			for _, openFinding := range openCoverage {
-				if !coverageFindingMatchesSite(openFinding, siteSlug) {
+				if openFinding.AppID != appID || !coverageFindingMatchesSite(openFinding, siteSlug) {
 					continue
 				}
 				if _, err := h.findings.UpdateHubFindingStatus(ctx, openFinding.ID, envID, domain.HubFindingStatusUpdate{

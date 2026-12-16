@@ -88,6 +88,7 @@ type HubConfig struct {
 	WirePrivateKey            string
 	WireTimestampSkew         time.Duration
 	UserSecretKey             string
+	SetupToken                string
 	TrustedProxyCIDRs         []*net.IPNet
 	TrustedProxyErrors        []string
 	ModelAnalysisAuto         bool
@@ -168,6 +169,7 @@ func LoadConfig() Config {
 			WirePrivateKey:            envString("AEGRAIL_HUB_WIRE_PRIVATE_KEY", ""),
 			WireTimestampSkew:         envDuration("AEGRAIL_HUB_WIRE_TIMESTAMP_SKEW", 5*time.Minute),
 			UserSecretKey:             envString("AEGRAIL_HUB_USER_SECRET", ""),
+			SetupToken:                envString("AEGRAIL_HUB_SETUP_TOKEN", ""),
 			OIDCConfigFile:            envString("AEGRAIL_HUB_OIDC_CONFIG_FILE", ""),
 			TrustedProxyCIDRs:         trustedProxies.Networks,
 			TrustedProxyErrors:        trustedProxies.Errors,
