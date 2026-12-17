@@ -16,6 +16,7 @@
 - Static, React, and Node.js app kinds for inventory, node config generation, rule metadata, and model-analysis prompt context.
 - Finding lifecycle actions and baseline acceptance.
 - Browser script allowlist workflows.
+- Cloudflare address rotation stays on the DNS timeline without opening a finding.
 - File ignore rules created from dashboard findings.
 - Deployment markers with expected rollout context.
 - Lazy traffic, IP detail/policy, User-Agent detail, and bot/crawler dashboard APIs.

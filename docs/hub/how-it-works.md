@@ -152,6 +152,14 @@ finding statuses remain operator-controlled; deployment markers do not change th
   `themes/<theme>/profiles/id_gencode_<hash>_<timestamp>.tpl` profile cache
   templates.
 - Browser script allowlists approve known domains, inline hashes, or tag-manager IDs.
+- The Hub keeps DNS changes on the timeline and skips a finding for routine
+  Cloudflare address rotation. Only A or AAAA records may change. Both snapshots
+  must contain the same address families, and every IP must fall within the
+  [Cloudflare proxy ranges](https://www.cloudflare.com/ips/) bundled with the Hub.
+  This covers Tunnel routes and other proxied sites because
+  [proxied CNAMEs usually resolve to shared IPs](https://developers.cloudflare.com/dns/proxy-status/#cname-records).
+  Public addresses alone cannot identify a specific tunnel. Changes to CNAME,
+  MX or TXT records and moves into or out of Cloudflare still raise findings.
 - Deployment markers add app-scoped release context to nearby evidence. They do not acknowledge, suppress, hide, or lower the severity/risk of findings.
 - Migration `00010_deployment_context_only.sql` reopens findings whose current status was written by the old deployment automation, restores severities still carrying the old automatic adjustment, and deterministically rebuilds their persisted risk factors, score, and band without the old deployment discount. Later operator status or severity decisions are left untouched.
 - IP intelligence uses cached network classification, reverse DNS with forward confirmation, and known provider fingerprints. Only explicit manual policy labels an IP trusted or blocked; provider verification is identity context, not trust. These labels do not suppress findings or configure network enforcement.

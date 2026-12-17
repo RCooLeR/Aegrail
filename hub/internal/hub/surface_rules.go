@@ -165,6 +165,9 @@ func (h *Hub) EvaluateSurfaceAndInventoryEvents(ctx context.Context, orgID, proj
 
 		case "surface.dns.changed":
 			changedRecords := payloadStringSlice(ev.Payload, "changed_records")
+			if isCloudflareDNSRotation(ev.Payload, changedRecords) {
+				continue
+			}
 			sev := domain.SeverityMedium
 			for _, rec := range changedRecords {
 				if rec == "A" || rec == "AAAA" || rec == "CNAME" || rec == "MX" {
