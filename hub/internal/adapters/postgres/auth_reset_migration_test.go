@@ -64,7 +64,7 @@ func TestAuthResetMigrationKeepsMonitoringDataIntegration(t *testing.T) {
 		}
 	}
 
-	if _, err := provider.Up(ctx); err != nil {
+	if _, err := provider.UpTo(ctx, 14); err != nil {
 		t.Fatalf("apply 00014: %v", err)
 	}
 

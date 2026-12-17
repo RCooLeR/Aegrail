@@ -194,6 +194,25 @@ CREATE TABLE hub_findings (
 	updated_at timestamptz NOT NULL
 );
 
+CREATE TABLE hub_finding_notification_outbox (
+	id uuid PRIMARY KEY,
+	delivered_at timestamptz,
+	dead_lettered_at timestamptz,
+	updated_at timestamptz NOT NULL
+);
+
+CREATE TABLE hub_ip_intel (
+	organization_id uuid NOT NULL,
+	ip inet NOT NULL,
+	expires_at timestamptz NOT NULL,
+	PRIMARY KEY (organization_id, ip)
+);
+
+CREATE TABLE hub_user_sessions (
+	id uuid PRIMARY KEY,
+	expires_at timestamptz NOT NULL
+);
+
 CREATE TABLE hub_maintenance_runs (
 	kind text NOT NULL,
 	started_at timestamptz NOT NULL,

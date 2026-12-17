@@ -28,6 +28,7 @@ func TestFindingNotificationOutboxIsTransactionalDeduplicatedAndLeasedIntegratio
 			lease_token uuid,
 			last_error text NOT NULL DEFAULT '',
 			delivered_at timestamptz,
+			dead_lettered_at timestamptz,
 			created_at timestamptz NOT NULL DEFAULT now(),
 			updated_at timestamptz NOT NULL DEFAULT now(),
 			UNIQUE (event_type, finding_id, transport)
