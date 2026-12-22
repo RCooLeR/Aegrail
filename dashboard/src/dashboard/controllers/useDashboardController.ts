@@ -63,6 +63,7 @@ import { fileIgnorePathCandidate } from "../utils/metadata";
 import { issueIDFromLocation, viewFromLocation } from "../utils/routing";
 import { loadActionDefaults, loadIssueQueuePageSize, loadTrafficTimeframe, saveActionDefaults, saveIssueQueuePageSize, saveTrafficTimeframe } from "../utils/storage";
 import { trafficTimeRange } from "../utils/trafficTimeframes";
+import { createRefreshScheduler } from "./refreshScheduler";
 
 const issueQueueAllBatchSize = 500;
 
@@ -205,7 +206,7 @@ export function useDashboardController() {
   }
 
   const refreshVisibleDashboard = useEffectEvent(() => {
-    if (document.visibilityState === "visible") {
+    if (document.visibilityState === "visible" && !refreshInFlight.current) {
       void refresh(scope, issueQueuePageSize !== "all", view, false);
     }
   });
@@ -219,30 +220,26 @@ export function useDashboardController() {
       return;
     }
     void refresh(scope, true, view, true);
-    let sseTimer: number | null = null;
+    const scheduler = createRefreshScheduler(() => refreshVisibleDashboard(), autoRefreshIntervalMs / 2);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") scheduler.request();
+      else scheduler.cancel();
+    };
     const unsubscribeStream = subscribeEstateStream(scope, (event) => {
       if (document.visibilityState !== "visible") {
         return;
       }
       if (event.type === "finding.updated" || event.type === "deployment.created") {
-        if (sseTimer !== null) {
-          window.clearTimeout(sseTimer);
-        }
-        sseTimer = window.setTimeout(() => {
-          sseTimer = null;
-          refreshVisibleDashboard();
-        }, 750);
+        scheduler.request(750);
       }
     });
-    const interval = window.setInterval(refreshVisibleDashboard, autoRefreshIntervalMs);
-    document.addEventListener("visibilitychange", refreshVisibleDashboard);
+    const interval = window.setInterval(onVisibility, autoRefreshIntervalMs);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      if (sseTimer !== null) {
-        window.clearTimeout(sseTimer);
-      }
+      scheduler.cancel();
       unsubscribeStream();
       window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", refreshVisibleDashboard);
+      document.removeEventListener("visibilitychange", onVisibility);
       refreshAbortController.current?.abort();
     };
   }, [auth?.dashboard_ready, authLoading, scope]);
