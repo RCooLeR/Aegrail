@@ -48,6 +48,9 @@ func TestRenderedProxyChecksHTTPAndHTTPS(t *testing.T) {
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
 	for _, target := range []string{plain.URL, secure.URL} {
 		resp, err := client.Get(target)
+		if target == plain.URL && err != nil {
+			t.Fatalf("HTTP proxy denial returned a transport error: %v", err)
+		}
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode != http.StatusBadGateway {
