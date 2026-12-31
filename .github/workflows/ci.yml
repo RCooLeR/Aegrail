@@ -77,8 +77,8 @@ jobs:
           if ! timeout 30s env HOME="$root/home" XDG_CONFIG_HOME="$root/config" \
             XDG_CACHE_HOME="$root/cache" TMPDIR="$root" \
             "$chrome" --headless --no-sandbox --disable-setuid-sandbox --disable-gpu \
-            --disable-crash-reporter --disable-crashpad --disable-crashpad-for-testing \
-            --disable-dev-shm-usage --no-zygote --no-first-run --no-default-browser-check \
+            --disable-crash-reporter --disable-crashpad \
+            --disable-dev-shm-usage --no-first-run --no-default-browser-check \
             --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
             --proxy-server=http://127.0.0.1:9 '--proxy-bypass-list=<-loopback>' \
             '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1' \

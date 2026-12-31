@@ -310,9 +310,7 @@ func renderedChromeAllocatorOptions(userAgent string, runtime renderedChromeRunt
 		chromedp.Flag("disable-setuid-sandbox", true),
 		chromedp.Flag("disable-crash-reporter", true),
 		chromedp.Flag("disable-crashpad", true),
-		chromedp.Flag("disable-crashpad-for-testing", true),
 		chromedp.Flag("disable-dev-shm-usage", true),
-		chromedp.Flag("no-zygote", true),
 		chromedp.Flag("crash-dumps-dir", runtime.CrashDumps),
 	)
 	if disableImages {
