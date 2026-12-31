@@ -61,6 +61,35 @@ jobs:
           go-version-file: ${{ matrix.module }}/go.mod
           cache-dependency-path: ${{ matrix.module }}/go.sum
 
+      - name: Select and check CI Chrome
+        if: matrix.module == 'agent'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use the runner's actual stable binary, not a PATH wrapper or ambient CHROME_BIN.
+          chrome=/opt/google/chrome/chrome
+          test -x "$chrome"
+          "$chrome" --version
+          root="$(mktemp -d /tmp/ag.XXXXXX)"
+          mkdir -p "$root/home" "$root/config" "$root/cache" "$root/profile" "$root/crashes"
+          printf 'AEGRAIL_BROWSER_CHROME_PATH=%s\nAEGRAIL_BROWSER_TMP_DIR=%s\n' "$chrome" "$root" >> "$GITHUB_ENV"
+          # Fail before Go tests if the same isolated launch settings cannot start Chrome.
+          if ! timeout 30s env HOME="$root/home" XDG_CONFIG_HOME="$root/config" \
+            XDG_CACHE_HOME="$root/cache" TMPDIR="$root" \
+            "$chrome" --headless --no-sandbox --disable-setuid-sandbox --disable-gpu \
+            --disable-crash-reporter --disable-crashpad --disable-crashpad-for-testing \
+            --disable-dev-shm-usage --no-zygote --no-first-run --no-default-browser-check \
+            --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+            --proxy-server=http://127.0.0.1:9 '--proxy-bypass-list=<-loopback>' \
+            '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1' \
+            --user-data-dir="$root/profile" --crash-dumps-dir="$root/crashes" \
+            --dump-dom 'data:text/html,<title>CI Chrome startup</title>' \
+            > "$root/startup.html" 2> "$root/startup.stderr"; then
+            tail -c 8192 "$root/startup.stderr"
+            exit 1
+          fi
+          grep -q '<title>CI Chrome startup</title>' "$root/startup.html"
+
       - name: Vet
         working-directory: ${{ matrix.module }}
         run: go vet ./...

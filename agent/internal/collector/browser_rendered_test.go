@@ -259,8 +259,7 @@ func TestRenderedCrawlDeniesLocalDestination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Include cold Chromium startup in the integration fixture budget.
-	page, err := crawlRenderedPage(t.Context(), u, BrowserCrawlInput{Timeout: time.Minute, NetworkIdle: time.Millisecond, Settle: time.Millisecond})
+	page, err := crawlRenderedPage(t.Context(), u, BrowserCrawlInput{Timeout: 10 * time.Second, NetworkIdle: time.Millisecond, Settle: time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
