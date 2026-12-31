@@ -260,10 +260,11 @@ func TestRenderedCrawlDeniesLocalDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	page, err := crawlRenderedPage(t.Context(), u, BrowserCrawlInput{Timeout: 10 * time.Second, NetworkIdle: time.Millisecond, Settle: time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if hits.Load() != 0 || page.Title == "Local fixture" {
 		t.Errorf("local destination reached %d times", hits.Load())
+	}
+	// Chrome 158 reports the proxy's HTTP rejection as a navigation error.
+	if err != nil && err.Error() != "rendered crawl failed: page load error net::ERR_HTTP_RESPONSE_CODE_FAILURE" {
+		t.Fatal(err)
 	}
 }
