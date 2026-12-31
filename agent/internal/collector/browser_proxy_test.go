@@ -76,7 +76,8 @@ func TestRenderedBrowserUsesProxyForSubresources(t *testing.T) {
 		fmt.Fprintf(w, `<title>Fixture</title><img src="%s"><img src="/other">`, local.URL)
 	}))
 	defer site.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	// Allow cold Chromium startup on shared CI runners without changing crawl limits.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	proxy, closeProxy, err := startRenderedProxy(ctx, func(ctx context.Context, network, address string) (net.Conn, error) {
 		if address == "fixture.test:80" {
